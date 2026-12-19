@@ -4,3 +4,5 @@
 *.safetensors
 *.nsys-rep
 *.ncu-rep
+
+__pycache__/

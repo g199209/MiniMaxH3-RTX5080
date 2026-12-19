@@ -13,7 +13,7 @@ cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts use Python 3.
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts and the optional [DLSS-NR experiment](NR.md) use Python 3.
 
 ## Models
 

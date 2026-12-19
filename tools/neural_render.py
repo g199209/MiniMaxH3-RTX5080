@@ -46,7 +46,11 @@ def load_sr(path):
 
 
 def upscale(net, rgb):
-    x = rgb.permute(2, 0, 1).unsqueeze(0).half()
+    x = rgb.permute(2, 0, 1).unsqueeze(0)
+    if net is None:
+        y = F.interpolate(x, scale_factor=1.5, mode="bicubic", align_corners=False)
+        return y[0].permute(1, 2, 0).clamp_(0, 1)
+    x = x.half()
     y = F.pixel_shuffle(net(x), 4)
     y.add_(F.interpolate(x, scale_factor=4, mode="nearest")).clamp_(0, 1)
     # 2560x1440 -> 3840x2160. Area filtering keeps fine textures when reducing 4x.
@@ -80,18 +84,20 @@ def bench(fn, repeats):
 def process(args):
     weights = video.load_native_model(args.weights / CHECKPOINTS[args.model], model=args.model)
     sr = load_sr(args.sr) if args.sr else None
+    resize = args.sr or args.bicubic
     pipe = None
     for path in args.inputs:
         start = perf_counter()
         with Image.open(path) as image:
             pixels = np.array(image.convert("RGB"))
         h, w = pixels.shape[:2]
-        if sr:
+        if resize:
             if sorted((h, w)) != [1440, 2560]:
-                raise ValueError("--sr requires 2560x1440 or 1440x2560")
+                raise ValueError("Upscaling requires 2560x1440 or 1440x2560")
             h, w = h * 3 // 2, w * 3 // 2
         stats = dict(image=path.name, model=args.model, size=f"{w}x{h}", seed=args.seed,
-                     tone=args.tone, structure=args.structure, repeats=args.benchmark)
+                     tone=args.tone, structure=args.structure, repeats=args.benchmark,
+                     upscale="realesr" if args.sr else "bicubic" if args.bicubic else None)
         if pipe is None or pipe.current.shape[:2] != (h, w):
             del pipe
             torch.cuda.empty_cache()
@@ -100,7 +106,7 @@ def process(args):
             configure(pipe, args.tone, args.structure)
         torch.cuda.reset_peak_memory_stats()
         source = torch.from_numpy(pixels).to("cuda").float().div_(255)
-        rgb = upscale(sr, source) if sr else source
+        rgb = upscale(sr, source) if resize else source
         pipe.current[..., :3].copy_(rgb)
         pipe.current[..., 3].fill_(1.)
         pipe.run()
@@ -112,7 +118,7 @@ def process(args):
             export(rgb, args.save_sr / (path.stem + ".png"))
         if args.benchmark:
             stats["nr_ms"] = bench(lambda: pipe.run(validate=False), args.benchmark)
-            if sr:
+            if resize:
                 stats["sr_ms"] = bench(lambda frame=source: upscale(sr, frame), args.benchmark)
         print(json.dumps(stats), flush=True)
         del source, rgb, result
@@ -129,11 +135,13 @@ if __name__ == "__main__":
     parser.add_argument("--tone", type=float, default=0.)
     parser.add_argument("--structure", type=float, default=1.)
     parser.add_argument("--benchmark", type=int, default=0, metavar="REPEATS")
-    parser.add_argument("--sr", type=Path, help="Optional realesr-general-x4v3.pth for 1440p input")
+    scaling = parser.add_mutually_exclusive_group()
+    scaling.add_argument("--bicubic", action="store_true", help="Use bicubic as the 1440p control")
+    scaling.add_argument("--sr", type=Path, help="Optional realesr-general-x4v3.pth for 1440p input")
     parser.add_argument("--save-sr", type=Path, help="Also save SR output before neural rendering")
     args = parser.parse_args()
-    if args.save_sr and not args.sr:
-        parser.error("--save-sr requires --sr")
+    if args.save_sr and not (args.sr or args.bicubic):
+        parser.error("--save-sr requires --sr or --bicubic")
     if args.benchmark < 0 or not all(0 <= v <= 2 for v in (args.tone, args.structure)):
         parser.error("Expected a nonnegative repeat count and tone/structure in [0,2]")
     process(args)

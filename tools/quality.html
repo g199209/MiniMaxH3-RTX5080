@@ -10,7 +10,7 @@ header,nav,h2 {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
 header,h2 {justify-content:space-between}
 h1 {font-size:22px;margin:0}
 nav {margin:16px 0}
-button {color:inherit;background:#21282c;padding:7px 16px;border:1px solid #374246;border-radius:7px;cursor:pointer;font:inherit}
+select,button {color:inherit;background:#21282c;padding:7px 16px;border:1px solid #374246;border-radius:7px;cursor:pointer;font:inherit}
 button[aria-pressed=true] {background:#b2e2ca;color:#122a22;border-color:transparent}
 main {display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:1.3vw}
 article {min-width:0}
@@ -26,12 +26,19 @@ details {margin-top:18px}
 </style>
 <header><h1>MiniMax H3 Image　<span>RTX 5080</span></h1><span id="size"></span></header>
 <nav></nav>
-<p>点击上图查看下方 100% 局部。本地两张使用相同 seed，取景联动。<span id="api">官方图独立取景。</span></p>
+<select hidden aria-label="比较模式"></select>
+<p>点击上图查看下方 100% 局部。<span id="hint"></span></p>
 <main></main>
 <details><summary>查看固定 prompt</summary><p id="prompt"></p></details>
 <script>
 const scenes = __DATA__;
-document.querySelector("#api").hidden = scenes[0].images.length === 2;
+const modes = document.querySelector("select");
+let selected = 0;
+if (scenes[0].modes) {
+  modes.hidden = false;
+  for (const name of Object.keys(scenes[0].modes)) modes.add(new Option(name,name));
+  modes.onchange = () => select(selected);
+}
 const main = document.querySelector("main");
 const nav = document.querySelector("nav");
 let views = [];
@@ -46,29 +53,33 @@ function paint() {
   }
 }
 function select(index) {
+  selected = index;
   const scene = scenes[index];
+  const mode = scene.modes?.[modes.value] || scene;
+  document.querySelector("#hint").textContent = mode.hint || ("本地两张取景联动。" +
+      (mode.images.length === 3 ? "官方图独立取景。" : ""));
   Array.from(nav.children).forEach((button,i) => button.setAttribute("aria-pressed",i===index));
-  document.querySelector("#size").textContent = scene.size.replace("x"," × ") + "　·　Local seed __SEED__";
+  document.querySelector("#size").textContent = mode.size.replace("x"," × ") + "　·　Local seed __SEED__";
   document.querySelector("#prompt").textContent = scene.prompt;
   main.replaceChildren();
-  views = scene.images.map(([title,src,point],i) => {
+  views = mode.images.map(([title,src,point,group],i) => {
     const el = document.createElement("article");
     el.innerHTML = '<h2><b></b><a target="_blank" rel="noopener">原图 ↗</a></h2><figure><img></figure><canvas></canvas>';
     el.querySelector("b").textContent = title;
     el.querySelector("a").href = src;
     const img = el.querySelector("img");
-    const local = scene.images.length === 2 || i > 0;
+    const link = group ?? (mode.images.length === 2 || i > 0);
     img.alt = title;
     img.onload = paint;
     img.onclick = event => {
       const rect = img.getBoundingClientRect();
       const pos = [(event.clientX-rect.x)/rect.width,(event.clientY-rect.y)/rect.height];
-      for (const v of views) if (v.local === local) v.point = pos;
+      for (const v of views) if (v.link === link) v.point = pos;
       paint();
     };
     img.src = src;
     main.append(el);
-    return {img,local,point,canvas:el.querySelector("canvas")};
+    return {img,link,point,canvas:el.querySelector("canvas")};
   });
 }
 scenes.forEach((scene,index) => {
