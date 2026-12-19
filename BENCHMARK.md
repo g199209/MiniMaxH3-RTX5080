@@ -1,6 +1,24 @@
 # RTX 5080 measurements
 
-## UHD, eight images per invocation
+## UHD attention benchmark on SM120
+
+With eight 3840×2160 images per CLI invocation, the default hybrid path took **54.10 s**. This reduced wall time by **14.7%** and attention time by **39.5%** relative to FP8 on the same build. The fastest mode was all FP4, saving a further 0.87 s across all eight images.
+
+| `--attention` | NVFP4 / FP8 blocks | Wall (s) | s/image | Images/min | Mean denoise (s) | Mean attention (s) | Start / peak VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| `fp8` | 0 / 50 | 63.390 | 7.924 | 7.57 | 6.449 | 2.958 | 1691 / 13832 |
+| `auto` | 40 / 10 | 54.095 | 6.762 | 8.87 | 5.322 | 1.791 | 1693 / 13839 |
+| `fp4` | 50 / 0 | 53.225 | 6.653 | 9.02 | 5.089 | 1.510 | 1700 / 14497 |
+
+The three rows were measured in that order in separate processes with the same binary, prompt below, seeds 42–49, default RNG, 8,239 rows, six PDD steps, and all 50 blocks resident. Each measurement includes loading and saving all eight distinct PNGs. The benchmark samples device-wide memory every 50 ms, including the desktop. Attention includes QKV preparation, quantization and the entire SDPA operation. Page cache state and clocks vary. These single-run measurements are most useful for comparing stage times.
+
+At 4,096 tokens or more, auto uses FP8 for the first three and last seven blocks of each step. The middle forty use native FP4 for both QK and PV. At smaller sizes auto keeps FP8. This is a quality and performance choice based on the tested scenes. In the canal sample, all-FP4 generation gave more irregular window frames and bicycle geometry. A separate UHD run with one reference image and 11,780 tokens took 20.24 s inside the process, including 8.56 s denoising.
+
+Nsight Compute on the production FP4 kernel at 8,243 rows measured 4.25 ms per call, 56.8% Tensor pipeline utilization, 6.9% DRAM throughput and 98.35% L2 hit rate. SASS contained `OMMA.SF.16864.F32.E2M1.E2M1.UE4M3.4X`. The kernel uses 128 registers/thread and the report showed zero spill requests. The profiler run was separate from the timed runs. CTest checks a partial final tile and nonuniform logits against an independent scalar implementation. Compute Sanitizer reported zero memory errors and zero shared-memory hazards on the tested cases.
+
+To repeat the three measurements, use the reproduction command in the next section with `--attention fp8`, `--attention auto` or `--attention fp4` and choose a fresh output directory each time.
+
+## Earlier UHD measurements with FP8 attention
 
 On this RTX 5080, eight 3840×2160 text-to-image PNGs took **66.52 s** including startup, weight loading, all six PDD steps per seed, VAE decoding, PNG writes and exit. The model works at 3840×2176 throughout. UHD export drops eight pixel rows from each edge along the vertical axis.
 
@@ -15,10 +33,10 @@ These are single runs of the same prompt and seeds 42–49 with profiling enable
 
 Nsight Systems originally attributed 34% of GPU kernel time to FP8 SDPA and 30% to NVFP4 GEMMs. The optimized path folds the rank-32 expansions into QKV preparation, SwiGLU packing and gated residual updates. The measured attention stage now includes QKV correction and takes about 2.99 s/image. The VAE uses 60-tile groups, cuBLASLt bias epilogues and GPU overlap blending. The final run saved 6.06 s in denoising and 1.45 s in decoding across eight images.
 
-Reproduce the UHD run with a fresh output directory and the model path configured per README.
+The original FP8 timing can be revisited by keeping the explicit FP8 flag below. Configure the model path per README.
 
 ```sh
-python3 tools/benchmark.py --size 3840x2160 --seed 42 --profile --keep outputs/uhd-bench \
+python3 tools/benchmark.py --size 3840x2160 --seed 42 --profile --attention fp8 --keep outputs/uhd-bench \
   --prompt "A wildlife photograph of a single red fox sitting in fresh snow, chest up portrait, centered, both ears in frame, looking directly into the lens. Bright amber eyes, fine white whiskers, orange winter coat with a white bib. Soft morning light catches the guard hairs along its ears. Dark evergreen forest softly blurred behind, fine falling snow, natural color, crisp focus on the eyes." 8
 ```
 

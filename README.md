@@ -4,7 +4,7 @@ A single-process Linux CLI for text-to-image and multi-reference generation on t
 
 ## Build
 
-Tested on Ubuntu 24.04 under WSL2 with a CUDA 13.5-capable host driver, CUDA Toolkit 13.3, cuDNN 9.29 for CUDA 13, and CMake 4.1.2. The build needs a C++23 compiler, nvcc with C++20 support, and the development headers for CUDA and cuDNN. The target is native `sm_120`.
+Tested on Ubuntu 24.04 under WSL2 with a CUDA 13.5-capable host driver, CUDA Toolkit 13.3, cuDNN 9.29 for CUDA 13, and CMake 4.1.2. The build needs a C++23 compiler, nvcc with C++20 support, and the development headers for CUDA and cuDNN. The engine targets SM120. The NVFP4 attention translation unit targets `sm_120a` for architecture-specific Tensor Core instructions.
 
 ```sh
 sudo apt-get install -y build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev
@@ -69,6 +69,8 @@ build/h3 generate --prompt "The fox from Picture 1 sitting on the boat from Pict
 - Repeat `--ref` for PNG or JPEG inputs, in prompt order. Each reference is resized on a 32-pixel grid with a target short edge of 1024 and a maximum long edge of 2048.
 - `--count` defaults to one. For multiple images use an output directory. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
 - `--rng mt19937` keeps the original generator. Use `--rng philox` for channel-major Philox4x32-10 noise when checking an image against Tela.
+- `--attention auto` is the default. At 4,096 or more total DiT tokens it uses NVFP4 in the middle 40 blocks and FP8 in the first 3 and last 7. Shorter sequences stay on FP8. Reference images contribute to the token count.
+- `--attention fp4` selects native NVFP4 attention for all 50 DiT blocks. This is the fastest UHD mode in the [eight-image benchmark](BENCHMARK.md). For fine patterns, distant architecture and other sensitive details, `--attention fp8` retains the previous cuDNN path. Changing precision can also change composition for the same seed.
 - `--profile` reports per-step latent RMS and CUDA event totals for the DiT. Standard runs report stage timings on stderr and output paths with seeds on stdout.
 
 The CLI computes conditioning once per invocation. It keeps the DiT in VRAM across seeds, retains the final latents in host memory, then loads the VAE decoder once and overlaps PNG writing with the next decode. Each 1920x1088 latent costs about 765 KiB. With larger counts the first PNG appears after all denoising finishes. See [performance measurements](BENCHMARK.md) for the latency and throughput tradeoff.
@@ -76,7 +78,7 @@ The CLI computes conditioning once per invocation. It keeps the DiT in VRAM acro
 ## Implementation
 
 - A bounded ring of pinned buffers stages weight transfers. Qwen streams 50 layers, expanding Comfy NVFP4 into BF16 for each projection. Reference images feed both the vision transformer and the causal VAE encoder.
-- The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse adaptive RMSNorm and NVFP4 packing. The rank-32 up projections run inside the QKV, SwiGLU and residual kernels using BF16 Tensor Core instructions. VAE patch assembly and overlap blending run on the GPU. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
+- The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse adaptive RMSNorm and NVFP4 packing. The rank-32 up projections run inside the QKV, SwiGLU and residual kernels using BF16 Tensor Core instructions. VAE patch assembly and overlap blending run on the GPU. The native attention kernel evaluates dense QK and PV with block-scaled E2M1 operands and FP32 accumulators. K centering and per-group scale selection reduce quantization error. Each CTA stages two K/V tiles and uses online softmax, with the denominator computed from the same packed probabilities as the numerator. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
 - The VRAM planner checks CUDA and NVML before allocating the DiT. When necessary it distributes nonresident blocks across the forward pass and prefetches them through a device slot on a separate stream. Up to 16 blocks can be staged in pinned host memory. Desktop memory use can change while a job runs.
 - The engine supports this checkpoint family and image inference only. The [Tela v0.5.20 source](https://github.com/sfumato-ai/tela/tree/v0.5.20) served as a reference for tensor layouts and numerical comparisons. Running the CLI requires no Tela installation.
 
