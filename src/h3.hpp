@@ -125,6 +125,8 @@ struct Options {
     int width = 1920, height = 1088, count = 1;
     uint64_t seed = 0;
     bool profile = false;
+    bool philox = false;
+    int crop_y = 0;
 };
 struct Prompt {
     vector<int> ids, tags;
@@ -159,3 +161,4 @@ void expand(B *, const FP4 &);
 void transfer(void *, const char *, size_t);
 void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int);
 Image read_image(const fs::path &);
+vector<float> initial_noise(int, int, uint64_t, bool);

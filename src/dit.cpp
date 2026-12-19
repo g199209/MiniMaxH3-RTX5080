@@ -1,6 +1,6 @@
 #include "h3.hpp"
 #include <nvml.h>
-#include <random>
+
 namespace {
 constexpr int D = 5376, F = 14336, A = 7168, blocks = 50;
 constexpr size_t slot = 216 * MiB;
@@ -286,11 +286,7 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     Profile prof{o.profile};
     vector<vector<float>> results;
     for (int image = 0; image < o.count; image++) {
-        std::mt19937_64 gen(o.seed + image);
-        std::normal_distribution<float> normal;
-        vector<float> z(out * 96);
-        for (auto &val : z)
-            val = normal(gen);
+        auto z = initial_noise(o.width / 16, o.height / 16, o.seed + image, o.philox);
         vector<B> z16(z.size());
         for (int step = 0; step < 6; step++) {
             std::copy(z.begin(), z.end(), z16.begin());

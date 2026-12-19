@@ -10,6 +10,15 @@ void near(float actual, float expected, float tol) {
         throw std::runtime_error("expected " + to_string(expected) + " got " + to_string(actual));
 }
 
+void test_noise() {
+    // Philox4x32-10 zero key/counter vector after Box-Muller and patch packing.
+    auto z = initial_noise(240, 136, 0, true);
+    near(z.at(0), .99113748f, 1e-6f);
+    near(z.at(1), -.92466278f, 1e-6f);
+    near(z.at(96), -.61760905f, 1e-6f);
+    near(z.at(97), -.48206835f, 1e-6f);
+    require(z != initial_noise(240, 136, 1, true), "duplicate Philox stream");
+}
 void test_decoder_heads() {
     // Head-major QKV inside each row, with weightless RMS on Q and K only.
     constexpr int heads = 16, d = 64, width = d * heads;
@@ -124,6 +133,7 @@ void test_tiles() {
 }
 } // namespace
 int main() {
+    test_noise();
     test_tiles();
     test_decoder_heads();
     test_sdpa();
