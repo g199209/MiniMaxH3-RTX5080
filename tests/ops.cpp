@@ -247,6 +247,28 @@ void test_nvfp4() {
     for (int j = 0; j < m * n; j++)
         near(y[j], j / n % 2 ? 12 : 6, 0);
 
+    // The 6 fixes the group scale at 1. A value of 1.25 rounds to 1
+    // and its residual is exactly representable in the second pass.
+    // Include a nonzero rank-32 branch to catch double accumulation.
+    vector<B> down(32 * k, B(0)), up(n * 32, B(0));
+    down[0] = .5f;
+    for (int j = 0; j < n; j++)
+        up[j * 32] = 1.f;
+    gpu(cudaMemcpy(dit.down, down.data(), down.size() * sizeof(B), cudaMemcpyHostToDevice));
+    gpu(cudaMemcpy(dit.up, up.data(), up.size() * sizeof(B), cudaMemcpyHostToDevice));
+    std::fill(input.begin(), input.end(), B(0));
+    for (int j = 0; j < m; j++) {
+        input[j * k] = 6.f;
+        input[j * k + 1] = 1.25f;
+    }
+    auto src = upload(input);
+    for (bool refine : {false, true}) {
+        dit.run(dst.at(), src.at(), m, buf.ptr, nullptr, nullptr, {}, refine);
+        for (auto value : download(dst.at(), m * n))
+            near(value, refine ? 11.5f : 11.f, .0625f);
+    }
+    gpu(cudaMemset(dit.down, 0, down.size() * sizeof(B)));
+
     vector<B> gated(k * 2 * m, B(0));
     for (int j = 0; j < m; j++) {
         gated[j * k * 2 + j] = 8.f;
@@ -254,7 +276,7 @@ void test_nvfp4() {
     }
     auto g = upload(gated);
     Buffer activated(m * k * 2);
-    dit.run(g.at(), g.at(), m, buf.ptr, activated.at());
+    dit.run(g.at(), g.at(), m, buf.ptr, activated.at(), nullptr, {}, true);
     auto z = download(g.at(), m * n);
     for (int j = 0; j < m * n; j++)
         near(z[j], y[j], 0);

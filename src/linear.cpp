@@ -78,7 +78,7 @@ struct Context {
         cublasLtDestroy(lt);
         cublasDestroy(bf);
     }
-    void multiply(B *y, void *x, void *sf, int rows, const FP4 &w) {
+    void multiply(B *y, void *x, void *sf, int rows, const FP4 &w, const B *raw) {
         int m = (rows + 15) / 16 * 16;
         blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &w.scales,
                                             sizeof(void *)));
@@ -92,9 +92,17 @@ struct Context {
             require(found == 1, "no NVFP4 algorithm");
             l.algo = h.algo;
         }
-        float beta = 0;
-        blas(cublasLtMatmul(lt, op, &w.alpha, w.weight, l.a, x, l.b, &beta, y, l.c, y, l.c, &l.algo, work.ptr,
-                            work.bytes, nullptr));
+        auto project = [&](float alpha, float beta) {
+            blas(cublasLtMatmul(lt, op, &alpha, w.weight, l.a, x, l.b, &beta, y, l.c, y, l.c, &l.algo, work.ptr,
+                                work.bytes, nullptr));
+        };
+        project(w.alpha, 0);
+        if (raw) {
+            // Reuse the packed activation after its last reader on stream 0.
+            // The rank-32 path still consumes the original activation once.
+            quant_residual(x, sf, raw, w.smooth, rows, w.k);
+            project(w.alpha / residual_scale, 1);
+        }
     }
 };
 Context &ctx() {
@@ -145,12 +153,12 @@ FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out)
             smooth = w.b(p + ".pre_quant_scale", k);
     }
 }
-Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B *defer,
-                    Correction extra) const {
+Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B *defer, Correction extra,
+                    bool refine) const {
     int aligned = (m + 127) / 128 * 128;
     auto sf = (char *)scratch + size_t(aligned) * k / 2;
     quant(scratch, sf, src, smooth, m, k, activated, extra);
-    ctx().multiply(dst, scratch, sf, m, *this);
+    ctx().multiply(dst, scratch, sf, m, *this, refine ? (activated ? activated : src) : nullptr);
     if (down) {
         B *tmp = defer ? defer : (B *)scratch;
         gemm(tmp, activated ? activated : src, down, m, 32, k);
@@ -162,10 +170,10 @@ Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B 
 }
 
 Correction FP4::project_norm(B *dst, const B *hidden, const B *norm_weight, Mod mod, int m, void *scratch,
-                             B *raw, B *low) const {
+                             B *raw, B *low, bool refine) const {
     auto sf = (char *)scratch + size_t((m + 127) / 128 * 128) * k / 2;
     norm_pack(raw, scratch, sf, hidden, norm_weight, smooth, mod, m);
-    ctx().multiply(dst, scratch, sf, m, *this);
+    ctx().multiply(dst, scratch, sf, m, *this, refine ? raw : nullptr);
     gemm(low, raw, down, m, 32, k);
     return {low, up};
 }

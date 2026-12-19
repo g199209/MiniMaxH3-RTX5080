@@ -49,6 +49,8 @@ def benchmark(args, count, sample):
                "--prompt", args.prompt, "--count", str(count), "-o", str(target)]
         if args.attention:
             cmd.extend(["--attention", args.attention])
+        if args.fast:
+            cmd.append("--fast")
         if args.profile:
             cmd.append("--profile")
         for ref in args.ref:
@@ -100,6 +102,7 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--keep", type=Path, help="Retain PNGs and run logs below this directory")
     parser.add_argument("--attention", choices=("fp4", "fp8", "auto"))
+    parser.add_argument("--fast", action="store_true")
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--prompt", default=PROMPT)
     parser.add_argument("--ref", action="append", default=[])

@@ -48,6 +48,8 @@ Options parse(int argc, char **argv) {
             o.refs.emplace_back(value());
         else if (arg == "-o" || arg == "--output")
             o.out = value();
+        else if (arg == "--fast")
+            o.fast = true;
         else if (arg == "--profile")
             o.profile = true;
         else if (arg == "--size") {
@@ -94,7 +96,7 @@ int main(int argc, char **argv) try {
     if (argc == 1 || std::string_view(argv[1]) == "--help" || (argc == 3 && string(argv[2]) == "--help")) {
         std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size WIDTHxHEIGHT]\n"
                      "            [--seed UINT64] [--rng mt19937|philox] [--attention auto|fp8|fp4] [--count "
-                     "N] [--profile] [-o FILE.png "
+                     "N] [--fast] [--profile] [-o FILE.png "
                      "| DIR]\n"
                      "Default: 4 images in outputs/. Use --count 1 for a single PNG.\n";
         return 0;

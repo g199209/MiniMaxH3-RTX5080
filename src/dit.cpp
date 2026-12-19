@@ -84,20 +84,20 @@ struct Layer {
         adaBias = w.b(p + "adaln_proj.linear.bias", 18 * D);
         adaWeight = w.load(p + "adaln_proj.linear.weight", 18 * D * 16);
     }
-    void run(Work &w, int n, const int *tags, const float *curve, float2 *r, Profile &prof, int step,
-             bool fp4) {
+    void run(Work &w, int n, const int *tags, const float *curve, float2 *r, Profile &prof, int step, bool fp4,
+             bool refine) {
         auto *table = w.ada.at<float>();
         project_ada(table, adaWeight, adaBias, curve, 3, step);
-        auto corr = q.project_norm(w.a, w.x, norm1, {table, tags}, n, w.scratch.ptr, w.b, w.c);
+        auto corr = q.project_norm(w.a, w.x, norm1, {table, tags}, n, w.scratch.ptr, w.b, w.c, refine);
         prof.mark("qkv");
         dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr, fp4);
         prof.mark("attn");
-        auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a);
+        auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a, {}, refine);
         prof.mark("out");
         skip(w.x, w.b, {table + 2 * D, tags}, proj, n);
-        auto ff = fc1.project_norm(w.a, w.x, norm2, {table + 3 * D, tags}, n, w.scratch.ptr, w.b, w.c);
+        auto ff = fc1.project_norm(w.a, w.x, norm2, {table + 3 * D, tags}, n, w.scratch.ptr, w.b, w.c, refine);
         prof.mark("fc1");
-        auto residual = fc2.run(w.a, w.a, n, w.scratch.ptr, w.b, w.c, ff);
+        auto residual = fc2.run(w.a, w.a, n, w.scratch.ptr, w.b, w.c, ff, refine);
         prof.mark("fc2");
         skip(w.x, w.a, {table + 5 * D, tags}, residual, n);
         prof.mark("residual");
@@ -154,7 +154,8 @@ struct LayerStore {
                             dma));
         gpu(cudaEventRecord(available, dma));
     }
-    void forward(Work &w, int rows, int *tags, float *curve, float2 *rope, Profile &prof, int step) {
+    void forward(Work &w, int rows, int *tags, float *curve, float2 *rope, Profile &prof, int step,
+                 bool refine) {
         start(0);
         for (int i = 0; i < blocks; i++) {
             int index = mapping[i];
@@ -162,7 +163,7 @@ struct LayerStore {
                 gpu(cudaStreamWaitEvent(nullptr, available));
                 prof.mark("stream_wait");
             }
-            layers[i].run(w, rows, tags, curve, rope, prof, step, use_fp4(mode, rows, i));
+            layers[i].run(w, rows, tags, curve, rope, prof, step, use_fp4(mode, rows, i), refine);
             if (index >= 0)
                 start(index + 1);
         }
@@ -286,6 +287,7 @@ static vector<vector<float>> denoise(const Options &o, const Conditioning &cond,
     for (int i = 0; i < blocks; i++)
         fp4blocks += use_fp4(o.attention, n, i);
     std::cerr << "attention_fp4_blocks=" << fp4blocks << " attention_fp8_blocks=" << blocks - fp4blocks << "\n";
+    std::cerr << "refine_last=" << !o.fast << "\n";
     LayerStore store(f, capacity, o.attention, prefetch);
     // Decode between seeds only when all blocks can stay resident.
     const bool early =
@@ -312,15 +314,19 @@ static vector<vector<float>> denoise(const Options &o, const Conditioning &cond,
             bias(output, pb, out, D);
             float *cur = curve.at<float>() + step * 8;
             prof.mark("setup");
-            store.forward(work, n, tag.at<int>(), cur, r.at<float2>(), prof, step);
+            const bool refine = !o.fast && step == 5;
+            store.forward(work, n, tag.at<int>(), cur, r.at<float2>(), prof, step, refine);
             project_ada(work.ada.at<float>(), fw, fb, cur, 1, step);
             norm(work.a, output, fn, out, D, 1e-5, {work.ada.at<float>(), zeros.at<int>()});
             gemm(work.b, work.a, finalW + step * 96 * D, out, 96, D);
             bias(work.b, finalB + step * 96, out, 96);
             gpu(cudaMemcpy(z16.data(), work.b, patch.bytes, cudaMemcpyDeviceToHost));
+            // A slightly longer final update suppresses fine grain on the
+            // NVFP4 checkpoint. The conditioning timesteps are unchanged.
+            float delta = (f.sigmas[step] - f.sigmas[step + 1]) * (refine ? 1.15f : 1.f);
             double sum = 0;
             for (size_t i = 0; i < z.size(); i++) {
-                z[i] += float(z16[i]) * (f.sigmas[step] - f.sigmas[step + 1]);
+                z[i] += float(z16[i]) * delta;
                 sum += z[i] * z[i];
             }
             require(std::isfinite(sum), "non-finite DiT output");

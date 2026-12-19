@@ -110,6 +110,9 @@ struct Correction {
 };
 void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, B *activated,
            Correction extra = {});
+// Keep small residual scales representable in E4M3. Undo this factor in GEMM.
+constexpr float residual_scale = 16.f;
+void quant_residual(void *out, void *sc, const B *raw, const B *smooth, int m, int k);
 void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta = 0);
 void linear(Weights &, const string &, B *out, const B *x, int m, int n, int k, bool has_bias = false);
 struct FP4 {
@@ -119,9 +122,9 @@ struct FP4 {
     B *smooth = nullptr, *up = nullptr, *down = nullptr;
     FP4(Weights &, const string &, int k, int n, bool dit);
     Correction project_norm(B *dst, const B *hidden, const B *norm_weight, Mod mod, int m, void *scratch,
-                            B *raw, B *low) const;
+                            B *raw, B *low, bool refine = false) const;
     Correction run(B *dst, const B *src, int rows, void *scratch, B *activated = nullptr, B *defer = nullptr,
-                   Correction extra = {}) const;
+                   Correction extra = {}, bool refine = false) const;
 };
 struct Image {
     int w, h;
@@ -141,6 +144,7 @@ struct Options {
     int width = 1920, height = 1088, count = 4;
     uint64_t seed = 0;
     bool profile = false;
+    bool fast = false;
     bool philox = false;
     int crop_y = 0;
 };

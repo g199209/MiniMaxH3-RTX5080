@@ -265,12 +265,48 @@ __global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smo
     }
     encode16(out + i, sf + sfindex(i / cols, c, cols), v, peak);
 }
+__global__ void pack_residual(uint64_t *codes, unsigned char *sf, const B *raw, const B *smooth, int count,
+                              int cols) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= count)
+        return;
+    int c = i % cols;
+    auto *scale = sf + sfindex(i / cols, c, cols);
+    __nv_fp8_e4m3 s;
+    s.__x = *scale;
+    uint64_t bits = codes[i];
+    alignas(16) B values[16], factors[16];
+#pragma unroll
+    for (int j = 0; j < 2; j++) {
+        ((uint4 *)values)[j] = ((const uint4 *)raw)[2 * i + j];
+        ((uint4 *)factors)[j] = ((const uint4 *)smooth)[2 * c + j];
+    }
+    float diff[16], peak = 0;
+#pragma unroll
+    for (int j = 0; j < 16; j += 2) {
+        __nv_fp4x2_e2m1 code;
+        code.__x = bits >> (4 * j);
+        float2 pair = code.operator float2();
+#pragma unroll
+        for (int t = 0; t < 2; t++) {
+            float x = __fdividef(float(values[j + t]), float(factors[j + t]));
+            diff[j + t] = residual_scale * (x - (t ? pair.y : pair.x) * float(s));
+            peak = fmaxf(peak, fabsf(diff[j + t]));
+        }
+    }
+    encode16(codes + i, scale, diff, peak);
+}
 __global__ void fold(B *x, const B *s, int n, int k) {
     int i = blockIdx.x * 256 + threadIdx.x;
     if (i < n)
         x[i] = float(x[i]) / float(s[i % k]);
 }
 } // namespace
+void quant_residual(void *out, void *sc, const B *raw, const B *smooth, int m, int k) {
+    int count = m * k / 16;
+    pack_residual<<<(count + 255) / 256, 256>>>((uint64_t *)out, (unsigned char *)sc, raw, smooth, count,
+                                                k / 16);
+}
 void fold_down(B *x, const B *s, int k) { fold<<<k / 8, 256>>>(x, s, 32 * k, k); }
 void norm(B *y, const B *x, const B *w, int m, int d, float eps, Mod mod, const B *b) {
     normalize<<<m, 256>>>(y, x, w, d, eps, mod, b);
