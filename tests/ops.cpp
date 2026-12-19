@@ -216,6 +216,26 @@ void test_norm_pack() {
     require(download(packed.at<unsigned>(), 32768) == download(expected.at<unsigned>(), 32768),
             "packed RMS scales");
 }
+void test_video_modulation() {
+    // Distinguish all three AV modalities and four independent time rows.
+    constexpr int d = 5376, rows = 18 * d, times = 4;
+    vector<B> matrix(rows * 8, B(0)), bias(rows, B(0));
+    vector<float> curves(times * 8);
+    for (int i = 0; i < rows; ++i) {
+        matrix[i * 8 + i % 8] = .5f;
+        bias[i] = float(i / (6 * d));
+    }
+    for (int i = 0; i < times * 8; ++i)
+        curves[i] = float(i);
+    Buffer dst(size_t(times) * rows * 4);
+    project_video_ada(dst.at<float>(), upload(matrix).at(), upload(bias).at(), upload(curves).at<float>(),
+                      times, rows);
+    auto result = download(dst.at<float>(), times * rows);
+    for (int t = 0; t < times; ++t)
+        for (int i = 0; i < rows; ++i)
+            near(result[t * rows + i], float(i / (6 * d)) + .5f * curves[t * 8 + i % 8], 0);
+}
+
 void test_nvfp4() {
     // Synthetic unit-scale matrices distinguish the two 4-bit storage orders.
     constexpr int n = 128, k = 128, m = 17;
@@ -235,6 +255,15 @@ void test_nvfp4() {
     append("layer.smooth_scale", "BF16", ones.data(), k * 2, {k});
     append("layer.lora_down", "BF16", zeros.data(), zeros.size() * 2, {32, k});
     append("layer.lora_up", "BF16", zeros.data(), zeros.size() * 2, {n, 32});
+    // Runtime LoRA augments the separate rank-32 error correction.
+    vector<B> a(128 * k, B(0)), b(n * 128, B(0));
+    a[0] = 1.f;
+    for (int i = 0; i < n; ++i)
+        b[i * 128] = 1.f;
+    float strength = 8.f;
+    append("diffusion_model.layer.lora_A.weight", "BF16", a.data(), a.size() * 2, {128, k});
+    append("diffusion_model.layer.lora_B.weight", "BF16", b.data(), b.size() * 2, {n, 128});
+    append("diffusion_model.layer.alpha", "F32", &strength, 4, {});
     auto path = fs::temp_directory_path() / ("h3-test-" + to_string(getpid()) + ".safetensors");
     auto header = metadata.dump();
     uint64_t len = header.size();
@@ -278,6 +307,11 @@ void test_nvfp4() {
         for (auto value : download(dst.at(), m * n))
             near(value, refine ? 11.5f : 11.f, .0625f);
     }
+    dit.adapter = Adapter(slot, &file, "layer", k, n);
+    dit.run(dst.at(), src.at(), m, buf.ptr);
+    for (auto value : download(dst.at(), m * n))
+        near(value, 11.f + 6.f * 8 / 128, .0625f);
+    dit.adapter = {};
     gpu(cudaMemset(dit.down, 0, down.size() * sizeof(B)));
 
     vector<B> gated(k * 2 * m, B(0));
@@ -321,6 +355,7 @@ int main() {
     test_decoder_heads();
     test_sdpa();
     test_dit_attention();
+    test_video_modulation();
     test_nvfp4();
     gpu(cudaDeviceSynchronize());
 }

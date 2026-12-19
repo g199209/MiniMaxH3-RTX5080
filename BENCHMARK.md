@@ -1,5 +1,29 @@
 # RTX 5080 measurements
 
+## Video inference
+
+Each row measures one fresh CLI process at 1344×768, 24 FPS on the 16 GB RTX 5080 under WSL2. Wall time includes loading weights, decoding video and stereo audio, H.264 NVENC, AAC and MP4 muxing. Stage times are in seconds. The table uses seed 2026, profiling enabled and a warm or partially warm filesystem cache. Input and adapter choice affect the number of model evaluations. Flex uses six LCM steps, Turbo uses four.
+
+| Task | Clip (s) | Attention | Tokens | Resident blocks | Qwen | Denoise | Decode | Wall |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| T2VA, Flex | 5 | fp4 | 37811 | 38 | 3.27 | 48.08 | 7.60 | 65.01 |
+| I2VA, Flex | 5 | auto | 39777 | 38 | 3.98 | 58.56 | 7.66 | 76.65 |
+| Ref2VA, Turbo | 5 | auto | 39932 | 37 | 3.98 | 39.17 | 7.50 | 57.43 |
+| Ref2VA, Turbo | 5 | fp4 | 39932 | 38 | 4.15 | 34.99 | 7.56 | 53.22 |
+| Ref2VA, Turbo | 10 | auto | 75510 | 32 | 5.10 | 113.42 | 13.36 | 139.82 |
+| Ref2VA, Turbo | 15 | fp4 | 111186 | 23 | 3.72 | 190.32 | 18.71 | 222.39 |
+
+The five-second reference runs used the same fox image and prompt. FP4 cut denoising from 39.17 s to 34.99 s, with visible changes to fur, background and the generated soundtrack. The two longer runs used the same lake reference. All target frames participate in global attention. Projection tiles cover at most 16,384 rows per launch. A separate early 15-second run with auto attention took 261.54 s, of which 224.28 s was denoising.
+
+### Converter and residency checks
+
+- Pruned FL2VA INT8 to rank-32 NVFP4 took 38.91 s and produced a 12.83 GB file. The same conversion with Flex folded in took 39.66 s. Both used generic H3 activation scales.
+- At 896×512 for three seconds, folding Flex into the same source checkpoint reduced DiT time from 8.59 s to 7.05 s. Resident blocks increased from 44 to 50. Folding before quantization changed the rendered scene.
+- A separate comparison kept the converted model fixed and changed only the file layout. A five-second sample used 45 resident blocks, took 65.00 s with the packed file and 64.97 s with the portable file, and produced identical MP4 hashes. The portable file is sufficient for normal use.
+- Video Qwen now uses the shared layer-streaming image engine. In a three-second text test its encoding time fell from 5.97 s to 3.21 s. The two-second mixed reference test took 4.34 s in Qwen versus 5.05 s before. Video conditioning includes temporal frame pairs.
+
+See the [CLI and model guide](VIDEO.md) for inputs, schedules, conversion and integration tests.
+
 ## Native 5472×3072 and quality comparisons
 
 All times include a fresh CLI process, loading, decoding, PNG output and teardown unless labeled as a stage. The benchmark checked image sizes and uniqueness and polled NVML every 50 ms. The four-image runs use consecutive seeds 2026–2029. The large canvas uses the short canal prompt.
