@@ -33,9 +33,9 @@ def test(args, folder):
     root = args.models or Path(os.environ.get("H3_MODELS", "models")) / "video"
     folded = root / "diffusion_models" / "sulphur-3-ref2va-flex.h3"
 
-    def render(name, prompt, *options, size=(640, 384), schedule="flex", steps=6):
+    def render(name, prompt, *options, size=(640, 384), schedule="flex", steps=6, reuse=True):
         output = folder / f"{name}.mp4"
-        command = [args.binary, "video", "--seed", "2026",
+        command = [args.binary, "video", "--profile", "--seed", "2026",
                    "--duration", "2", "--prompt", prompt, "-o", output, *options]
         if size:
             command[2:2] = ["--size", f"{size[0]}x{size[1]}"]
@@ -44,15 +44,16 @@ def test(args, folder):
         result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
         sys.stderr.write(result.stderr)
         result.check_returncode()
-        if result.stderr.count("gpu_reuse_ms=") != (2 if "--step-reuse" in options else 0):
-            raise ValueError(f"Unexpected reuse count in {name}")
+        hits = 2 if reuse else 0
+        if any(result.stderr.count(key) != hits for key in ("gpu_cache_ms=", "gpu_reuse_ms=")):
+            raise ValueError(f"Unexpected cache or reuse count in {name}")
         checkpoint = "sulphur-3-ref2va-nvfp4.safetensors"
         adapter = 'adapter="pika_h3_flex_ref2va_' if schedule == "flex" else 'adapter="minimax_h3_ref2v_turbo_'
         if folded.is_file() and schedule == "flex" and "--lora" not in options:
             checkpoint, adapter = folded.name, 'adapter=""'
         attention = options[options.index("--attention") + 1] if "--attention" in options else "fp4"
         for expected in (f'model="{checkpoint}"', adapter, f'attention={attention}',
-                         f"schedule={schedule} steps={steps} "):
+                         f"schedule={schedule} steps={steps} ", f"step_reuse={'on' if reuse else 'off'}"):
             if expected not in result.stderr:
                 raise ValueError(f"Missing {expected} in {name}")
         check(output, "--silent" in options, size or (448, 256))
@@ -70,11 +71,13 @@ def test(args, folder):
     render("start", motion, "--first-frame", first)
     render("end", motion, "--last-frame", last, "--silent")
     render("both", motion, "--first-frame", first, "--last-frame", last)
-    render("reuse", motion, "--ref", first, "--step-reuse", "--profile")
+    render("reuse", motion, "--ref", first, "--step-reuse")
+    render("full", motion, "--ref", first, "--no-step-reuse", reuse=False)
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
-    render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2)
+    render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2,
+           reuse=False)
     render("override", motion, "--steps", "4", "--attention", "auto", "--fast-preview", "--lora", "flex",
-           "--silent", size=(256, 448), steps=4)
+           "--silent", size=(256, 448), steps=4, reuse=False)
 
 
 if __name__ == "__main__":

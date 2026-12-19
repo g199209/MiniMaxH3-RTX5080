@@ -40,9 +40,12 @@ Options parse(int argc, char **argv) {
             o.prompt = value();
         else if (key == "--fast-preview")
             o.fast_preview = true;
-        else if (key == "--step-reuse")
-            o.step_reuse = true;
-        else if (key == "--first-frame")
+        else if (key == "--step-reuse" || key == "--no-step-reuse") {
+            auto mode = key == "--step-reuse" ? StepReuse::Enabled : StepReuse::Disabled;
+            require(o.step_reuse == StepReuse::Auto || o.step_reuse == mode,
+                    "--step-reuse conflicts with --no-step-reuse");
+            o.step_reuse = mode;
+        } else if (key == "--first-frame")
             o.first = value();
         else if (key == "--last-frame")
             o.last = value();
@@ -103,7 +106,8 @@ Options parse(int argc, char **argv) {
         else
             throw std::runtime_error("unknown video option " + key);
     }
-    require(!o.fast_preview || !o.step_reuse, "--step-reuse conflicts with --fast-preview");
+    require(!o.fast_preview || o.step_reuse != StepReuse::Enabled,
+            "--step-reuse conflicts with --fast-preview");
     if (o.fast_preview && !size_given) {
         o.width = 448;
         o.height = 256;
@@ -375,19 +379,21 @@ av::CodecPaths paths(const Options &o) {
 int run(int argc, char **argv) {
     if (argc == 2 || string(argv[2]) == "--help") {
         std::cout
-            << "h3 video --prompt TEXT [--fast-preview|--step-reuse] [--model "
+            << "h3 video --prompt TEXT [--fast-preview] [--step-reuse|--no-step-reuse] [--model "
                "fl2va|ref2va|singularity|singularity-v2|sulphur-3|sulphur-3-ref2va|FILE]\n"
                "  [--models VIDEO_DIR] [--first-frame PNG] [--last-frame PNG] [--ref IMAGE|VIDEO|AUDIO ...]\n"
                "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE] "
                "[--schedule base|flex|turbo]\n"
                "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] "
                "[-o FILE.mp4]\n"
-               "Default: sulphur-3-ref2va, Flex 6 steps, FP4 attention, 1344x768, 5 s at 24 fps, output.mp4\n"
+               "Default: sulphur-3-ref2va, Flex 6 steps with step reuse, FP4 attention, 1344x768, "
+               "5 s at 24 fps, output.mp4\n"
                "Prefers sulphur-3-ref2va-flex.h3 when installed. Use --lora flex for runtime Flex.\n"
                "Folded checkpoints reject additional LoRAs. Omit --lora when using them by path.\n"
                "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
-               "--step-reuse: experimental Flex 6-step residual reuse. Changes video and audio.\n"
-               "Explicit options override preset defaults. Duration and audio are unchanged.\n";
+               "--no-step-reuse: evaluate every block on every step.\n"
+               "--step-reuse: explicitly enable reuse (six-step Flex only, incompatible with preview).\n"
+               "Reuse can change generated video and audio. Preview preserves duration and audio settings.\n";
         return 0;
     }
     signal(SIGPIPE, SIG_IGN);
@@ -396,7 +402,7 @@ int run(int argc, char **argv) {
     select_checkpoint(o);
     File checkpoint(o.checkpoint);
     resolve(o, checkpoint);
-    require(!o.step_reuse || (o.schedule == "flex" && o.steps == 6), "--step-reuse requires Flex with 6 steps");
+    require(o.step_reuse != StepReuse::Enabled || o.reuse_steps(), "--step-reuse requires Flex with 6 steps");
     validate(checkpoint);
     auto cp = paths(o);
     // Issue the first Qwen reads while CUDA and the media inputs initialize.
@@ -414,7 +420,7 @@ int run(int argc, char **argv) {
                                                          : "fp8";
     std::cerr << "model=" << o.checkpoint.filename() << " adapter=" << o.adapter.filename()
               << " schedule=" << o.schedule << " steps=" << o.steps << " seed=" << o.seed
-              << " attention=" << attention << "\n";
+              << " attention=" << attention << " step_reuse=" << (o.reuse_steps() ? "on" : "off") << "\n";
     Inputs inputs(o);
     auto &in = inputs.in;
     auto g = av::geometry(in, o.pack, &inputs.keys);

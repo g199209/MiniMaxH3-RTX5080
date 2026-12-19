@@ -2,34 +2,35 @@
 
 Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS H.264 MP4 with 32 kHz stereo AAC. The CLI calls ffmpeg for media I/O and uses NVENC by default. Select `--encoder x264` for CPU encoding. Use a fresh output name for each invocation.
 
-Both presets use **Sulphur-3 Ref2VA** for text, first/last frames and references.
+All three modes use **Sulphur-3 Ref2VA** for text, first/last frames and references.
 
 | Preset | Size | LoRA | Steps | Attention | Output |
 |---|---|---|---:|---|---|
-| Default | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
+| Default (step reuse) | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
+| `--no-step-reuse` | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
 | `--fast-preview` | 448×256 | Ref2VA Turbo | 2 | FP4 | `preview.mp4` |
 
 Use a preview to check the subject, action and camera motion. It preserves the duration, frame rate and audio mode. Composition and sound can change when rendering at full size with the same seed. Explicit options take precedence in either order. For example, use `--fast-preview --size 256x448` for portrait or `--fast-preview --steps 4` for the Turbo adapter's original step count. A different `--lora` or `--schedule` selects its own step count unless you pass `--steps`.
 
-The full-size preset uses [folded Flex](#offline-conversion) when installed. With only the portable checkpoint it loads the Flex adapter at runtime. To reproduce the earlier full-size preset, use `--lora flex --attention auto`. Preview keeps the runtime Turbo adapter for motion and detail.
+Both full-size modes use [folded Flex](#offline-conversion) when installed. With only the portable checkpoint they load the Flex adapter at runtime. To reproduce the earlier runtime Flex preset, use `--lora flex --attention auto --no-step-reuse`. Preview keeps the runtime Turbo adapter for motion and detail.
 
 ```sh
 build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 ```
 
-### Experimental step reuse
+### Step reuse
 
-Use `--step-reuse` with the six-step Flex schedule to trade some fidelity for a shorter denoising pass. Full evaluation remains the default. The flag is incompatible with `--fast-preview` and other schedules or step counts.
+Six-step Flex enables residual reuse by default. Use `--no-step-reuse` to evaluate all 50 blocks at every step. Preview, other schedules and other step counts automatically disable reuse. Existing commands with `--step-reuse` still work for six-step Flex and report an error for incompatible options. The startup log shows `step_reuse=on` or `step_reuse=off`.
 
 ```sh
-build/h3 video --step-reuse --ref fox.png --seed 2026 \
-    --prompt "The fox in <Picture 1> turns toward the camera." -o reuse.mp4
+build/h3 video --no-step-reuse --ref fox.png --seed 2026 \
+    --prompt "The fox in <Picture 1> turns toward the camera." -o full.mp4
 ```
 
 Steps 1 and 2 run in full. Steps 3 and 5 also run in full and save the joint hidden-state change across blocks 4 through 31 (one-based). Steps 4 and 6 apply the preceding change to their own input at block 4, then recompute blocks 32 through 50. All executed attention layers remain dense. The sampler still performs six updates. The residual lives on the GPU for one clip and requires 10,752 bytes per sequence row (about 409 MiB at 39,932 rows).
 
-This approximation can change detail, movement and generated audio at the same seed. Prefer the default when these details matter. Use `--profile` to see `gpu_cache_ms` on steps 3 and 5 and `gpu_reuse_ms` on steps 4 and 6.
+This approximation can change detail, movement and generated audio at the same seed. Prefer `--no-step-reuse` for audio-sensitive work. Use `--profile` to see `gpu_cache_ms` on steps 3 and 5 and `gpu_reuse_ms` on steps 4 and 6.
 
 ## Video models
 
@@ -152,7 +153,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates eight short clips covering text, keyframes, mixed references, step reuse, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, size, frame count, timing, audio mode and decode integrity.
 
 ## Comparing performance and quality
 
@@ -163,7 +164,7 @@ python3 tools/benchmark_video.py --ref fox.png --prompt-file tests/prompts/video
     --seeds 2026 2027 --output outputs/trial
 ```
 
-Add `--compare-reuse` to time the full-size preset with and without step reuse. The script alternates execution order across seeds and retains the log and MP4 for each run.
+Add `--compare-reuse` to compare `default` (reuse) with `full` (`--no-step-reuse`). The script alternates execution order across seeds and retains the log and MP4 for each run.
 
 Run quality evaluation separately to keep GPU memory and timing independent. The optional evaluator uses Python with NumPy, OpenCV, PyTorch, torchvision, timm and PIQ. The tested versions include PyTorch 2.9.1, torchvision 0.24.1, timm 1.0.22 and PIQ 0.8.0. Download the [DINO ViT-B/16 backbone](https://dl.fbaipublicfiles.com/dino/dino_vitbase16_pretrain/dino_vitbase16_pretrain.pth) into the local metrics directory. PIQ downloads [BRISQUE weights](https://github.com/photosynthesis-team/piq/releases/download/v0.4.0/brisque_svm_weights.pt) on first use or reads them from `$TORCH_HOME/hub/checkpoints`.
 

@@ -4,7 +4,7 @@
 
 ### Cross-step reuse
 
-The [experimental option](VIDEO.md#experimental-step-reuse) keeps the six Flex sampler updates and dense attention. On steps 3 and 5, for the mapping F through blocks 4–31, save the BF16 difference F(x) − x. On the next step, replace just that block range by y + F(x) − x, where y is the new input. New sampler noise makes y different from x. The outer 22 blocks still run. The two hits save 56 of 300 block evaluations. One joint residual occupies 409.46 MiB at 39,932 rows and is released before VAE decode.
+The [default step reuse mode](VIDEO.md#step-reuse) keeps the six Flex sampler updates and dense attention. On steps 3 and 5, for the mapping F through blocks 4–31, save the BF16 difference F(x) − x. On the next step, replace just that block range by y + F(x) − x, where y is the new input. New sampler noise makes y different from x. The outer 22 blocks still run. The two hits save 56 of 300 block evaluations. One joint residual occupies 409.46 MiB at 39,932 rows and is released before VAE decode.
 
 The same build ran both modes in alternating order using the fox prompt and reference below. The RTX 5080 generated 120 frames at 1344×768, 24 FPS, with stereo audio. Each row represents a fresh CLI invocation. Attention is included in DiT. Times are seconds.
 
@@ -17,7 +17,7 @@ The same build ran both modes in alternating order using the fox prompt and refe
 
 Mean DiT time fell from 41.82 to 34.12 s (18.4%). Loading dominated the variation in wall time. A repeat of the slow seed 2026 reuse run spent 4.45 s loading DiT, 34.04 s denoising and 53.51 s overall. Its MP4 matched the first reuse run byte for byte.
 
-The two seeds retained the fox's walk and head turn, with small changes in placement and texture. FFmpeg SSIM across all channels was 0.861 for seed 2026 and 0.888 for seed 2027. The generated stereo waveform's RMS level rose by 7.53 and 14.12 dB respectively. These measurements cover one wildlife shot with quiet ambient sound. Use the default for audio-sensitive work.
+The two seeds retained the fox's walk and head turn, with small changes in placement and texture. FFmpeg SSIM across all channels was 0.861 for seed 2026 and 0.888 for seed 2027. The generated stereo waveform's RMS level rose by 7.53 and 14.12 dB respectively. These measurements cover one wildlife shot with quiet ambient sound. Use `--no-step-reuse` for audio-sensitive work.
 
 To run the same pair in both orders, append `--compare-reuse` to the [video benchmark](VIDEO.md#comparing-performance-and-quality) and set `--seeds 2027 2026`.
 
@@ -49,6 +49,8 @@ The following prototype sweep used the same reference, seed 2026, 1344×768 and 
 The 14-layer attention cache took 3.73 GiB and left 28 resident blocks. Reusing the 4–21 residual as early as step 2 changed the opening pose and motion despite high DINO scores. The 4–31 residual on steps 4 and 6 kept the walk and head turn closer to the dense clip at comparable cost. Both the audio and video streams participate in the residual, so the generated soundtrack can change.
 
 ### Dense attention scheduling and the 85% target
+
+The following historical measurements used full evaluation. Pass `--no-step-reuse` to reproduce their six-step Flex execution policy.
 
 The follow-up to `930ab5f` kept dense FP4 attention and the original softmax. The block now finishes using its previous shared slot before each warp waits for the next TMA tile. The reduction starts from the first pair of scores and the kernel issues PV before accumulating the matching probability mass. These operations preserve the order of additions within each accumulator.
 

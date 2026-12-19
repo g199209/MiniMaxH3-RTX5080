@@ -2,6 +2,7 @@
 #include "h3.hpp"
 #include "models/h3/stages.h"
 namespace video {
+enum class StepReuse { Auto, Enabled, Disabled };
 struct Options {
     fs::path root, checkpoint, adapter, first, last, output;
     vector<fs::path> pictures, guides, audio;
@@ -9,7 +10,11 @@ struct Options {
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
     bool fast_preview = false, reuse_audio = false, silent = false, profile = false, nvenc = true;
-    bool step_reuse = false;
+    StepReuse step_reuse = StepReuse::Auto;
+    // Evaluate after resolving the adapter, schedule and step count.
+    bool reuse_steps() const {
+        return step_reuse != StepReuse::Disabled && !fast_preview && schedule == "flex" && steps == 6;
+    }
     AttentionMode attention = AttentionMode::Auto;
     tela::engine::PackSettings pack;
 };

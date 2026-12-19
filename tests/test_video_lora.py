@@ -76,3 +76,8 @@ class VideoLoRA(unittest.TestCase):
         self.video("requires Flex with 6 steps", turbo, "--step-reuse", "--steps", "6")
         self.video("requires Flex with 6 steps", flex, "--steps", "4", "--step-reuse")
         self.video("audio_patch_proj.weight", flex, "--step-reuse")
+        self.video("audio_patch_proj.weight", flex, "--no-step-reuse")
+        self.video("audio_patch_proj.weight", flex, "--steps", "4")
+        self.video("audio_patch_proj.weight", turbo, "--fast-preview", "--no-step-reuse")
+        for first, second in [("--step-reuse", "--no-step-reuse"), ("--no-step-reuse", "--step-reuse")]:
+            self.video("conflicts with --no-step-reuse", flex, first, second)
