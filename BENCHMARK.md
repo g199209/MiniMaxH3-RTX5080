@@ -4,14 +4,36 @@
 
 ### Sulphur-3 Ref2VA presets
 
-Each run started a new CLI process on the 16 GB RTX 5080 under WSL2. Both clips used the same fox reference, prompt and seed (2026), with 120 frames at 24 FPS and stereo audio. Times in seconds include model loading and MP4 output in the wall column.
+Each row measures a new CLI process on the 16 GB RTX 5080 under WSL2 with `--profile`, 120 frames at 24 FPS and stereo audio. The [fox prompt](tests/prompts/video-fox.txt) and reference were fixed (PNG SHA256 `4dac9e2afd537d0199401caa0d49ce49dd161558d8c96adab601586d2de8bb95`). All times are seconds. Attention is part of denoising. Wall includes loading, NVENC, audio, muxing and shutdown. Filesystem cache state varies between runs.
 
-| Preset | Size | LoRA | Steps | Attention | Rows | Qwen | DiT load | Denoise | Decode | Wall |
-|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|
-| Default | 1344×768 | Pika Flex | 6 | auto | 39932 | 3.81 | 3.43 | 58.90 | 7.58 | 75.99 |
-| `--fast-preview` | 448×256 | Turbo | 2 | fp4 | 4988 | 3.84 | 2.54 | 1.18 | 2.34 | 11.87 |
+| Preset | Seed | Build | Qwen | DiT load | Attention | Denoise | Decode | Wall |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| 1344×768, Flex 6 | 2026 | Before | 4.01 | 3.42 | 35.19 | 59.12 | 7.56 | 76.20 |
+| 1344×768, Flex 6 | 2026 | Optimized | 3.33 | 1.78 | 27.19 | 45.33 | 6.38 | 58.97 |
+| 1344×768, Flex 6 | 2027 | Before | 4.03 | 4.08 | 34.93 | 58.71 | 7.49 | 76.55 |
+| 1344×768, Flex 6 | 2027 | Optimized | 3.32 | 2.67 | 27.06 | 45.09 | 6.28 | 59.71 |
+| 448×256, Turbo 2 | 2026 | Before | 3.66 | 2.91 | 0.16 | 1.17 | 2.38 | 11.50 |
+| 448×256, Turbo 2 | 2026 | Optimized | 3.39 | 3.19 | 0.16 | 1.18 | 1.42 | 10.62 |
 
-The preview was 6.4× faster. Both clips showed the fox walking right and turning toward the camera, with a different opening pose. A text-only kingfisher preview took 10.22 s.
+The baseline is `10b8aa9`. Seed 2026 used the final CLI. Seed 2027 used the same optimized kernels and presets with explicit FP4 during tuning. The full-size preset has 39,932 rows. Folding Flex before quantization and using FP4 for all 50 blocks reduced denoising to 47.25 s in an intermediate run. The warp-level softmax check then skips updating accumulator scales whenever a tile leaves all row maxima unchanged. The final attention stage accounts for 60% of denoising. Preparing the folded checkpoint took 50.64 s once and requires an additional 12.83 GB.
+
+The 4,988-row preview already used FP4. Starting decoder preparation during sampling and overlapping Qwen and refiner reads with earlier work reduced startup and decode overhead. Repeated runs ranged from 11.50 to 11.64 s before and 10.22 to 10.62 s during final tuning. Qwen plus DiT loading still took 6.58 s on the final run. Doubling the layer prefetch window from two to four increased wall time in the preview sweep.
+
+#### Quality checks
+
+The [local evaluator](VIDEO.md#comparing-performance-and-quality) uses all 120 frames for DINO and optical flow and 12 frames for spatial statistics. Compare motion within a seed. A large decrease can make consistency look better while changing the action.
+
+| Preset | Seed | Variant | DINO reference | DINO consistency | Flow (px/frame) | BRISQUE ↓ | Sobel RMS |
+|---|---:|---|---:|---:|---:|---:|---:|
+| Flex | 2026 | Before | 0.8491 | 0.9737 | 2.16 | 28.36 | 7.59 |
+| Flex | 2026 | Optimized | 0.8614 | 0.9796 | 1.90 | 24.39 | 8.51 |
+| Flex | 2027 | Before | 0.8415 | 0.9674 | 2.67 | 29.27 | 7.46 |
+| Flex | 2027 | Optimized | 0.8635 | 0.9776 | 1.69 | 23.70 | 8.91 |
+| Turbo | 2026 | Runtime, before and after | 0.8269 | 0.9447 | 3.47 | 24.56 | 11.66 |
+| Turbo | 2026 | Folded, 2 steps | 0.7885 | 0.9570 | 2.28 | 9.68 | 10.04 |
+| Turbo | 2026 | Folded, 3 steps | 0.8366 | 0.9788 | 2.93 | 24.28 | 11.42 |
+
+Both full-size renders retained the rightward walk and turn toward the camera. Mean motion decreased by 12% and 37% across seeds. The old and new preview MP4s matched for seed 2026. The experimental two-step folded Turbo clip showed trails on moving legs despite a lower BRISQUE score. Three steps improved the outlines but changed the motion. The preview keeps the runtime adapter.
 
 In a separate silent sweep at 448×256 with the same fox, Turbo at 1, 2, 3 and 4 steps took 0.60, 1.18, 1.75 and 2.35 s of denoising respectively (11.91, 12.12, 12.22 and 13.38 s wall). One step blurred the moving legs. Two steps kept the action readable. At this size Qwen and DiT loading dominate wall time, so filesystem cache state can outweigh a one-step difference.
 

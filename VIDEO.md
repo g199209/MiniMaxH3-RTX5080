@@ -90,7 +90,7 @@ build/h3 convert --input s3_ref2va.safetensors \
 
 Only the regular `sulphur-3-ref2va` preset looks up this exact folded filename. It skips the runtime adapter. Explicit `--lora` or `--schedule` bypasses this lookup. When selecting a folded file by path, pass its schedule explicitly.
 
-Other examples
+The same converter supports the other video checkpoints.
 
 ```sh
 build/h3 convert --input s3.safetensors -o models/video/diffusion_models/sulphur-3-nvfp4.safetensors
@@ -124,3 +124,25 @@ python3 tests/video_smoke.py --binary build/h3
 ```
 
 The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates seven short clips covering text, keyframes, mixed references, preview and explicit overrides. It checks the selected model, adapter, schedule, step count, size, frame count, timing, audio mode and decode integrity.
+
+## Comparing performance and quality
+
+Run each build with the same reference and seeds, using a new output directory. The timer includes process startup and shutdown. The benchmark checks MP4 decoding after the timer stops. See the [results and reference fingerprint](BENCHMARK.md#sulphur-3-ref2va-presets).
+
+```sh
+python3 tools/benchmark_video.py --ref fox.png --prompt-file tests/prompts/video-fox.txt \
+    --seeds 2026 2027 --output outputs/trial
+```
+
+Run quality evaluation separately to keep GPU memory and timing independent. The optional evaluator uses Python with NumPy, OpenCV, PyTorch, torchvision, timm and PIQ. The tested versions include PyTorch 2.9.1, torchvision 0.24.1, timm 1.0.22 and PIQ 0.8.0. Download the [DINO ViT-B/16 backbone](https://dl.fbaipublicfiles.com/dino/dino_vitbase16_pretrain/dino_vitbase16_pretrain.pth) into the local metrics directory. PIQ downloads [BRISQUE weights](https://github.com/photosynthesis-team/piq/releases/download/v0.4.0/brisque_svm_weights.pt) on first use or reads them from `$TORCH_HOME/hub/checkpoints`.
+
+```sh
+export TORCH_HOME=models/video/metrics
+python3 tools/video_quality.py --dino "$TORCH_HOME/dino_vitbase16_pretrain.pth" \
+    --ref fox.png outputs/trial/*.mp4 > outputs/trial/quality.csv
+```
+
+- `dino_ref` averages cosine similarity to the reference over all frames. Full-frame features include the background.
+- `dino_consistency` uses the [VBench subject consistency aggregation](https://github.com/Vchitect/VBench/blob/master/vbench/subject_consistency.py). It averages similarity to the preceding frame and the first frame. This local implementation rounds the resized long edge to a multiple of 16 for timm.
+- `flow_px_per_frame` averages the magnitude of Farnebäck optical flow over adjacent frames, scaling the long edge to 448 pixels. Camera movement contributes. Read this alongside consistency to spot loss of motion.
+- `brisque` and `sobel_rms` sample every tenth frame at native resolution. Compare within the same preset. Lower BRISQUE indicates fewer predicted spatial distortions. Higher Sobel RMS means stronger edges, including those from noise. Both can miss motion artifacts.
