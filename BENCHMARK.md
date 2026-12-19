@@ -2,6 +2,46 @@
 
 ## Video inference
 
+### SM120 dense attention
+
+The RTX 5080 tests used the same [fox prompt](tests/prompts/video-fox.txt) and reference as the Sulphur-3 runs below. Each process generated five seconds of video with stereo audio at 24 FPS. The baseline was `fd4b1e8`. Seed 2026 ran baseline first, seed 2027 ran the new build first. All times are in seconds. CUDA events bracket the complete attention stage including FP8 to NVFP4 packing. DiT includes attention. Wall also includes loading, conditioning, decoding, output and teardown.
+
+| Preset | Seed | Attention before → after | DiT before → after | Wall before → after |
+|---|---:|---:|---:|---:|
+| Flex 1344×768 | 2026 | 27.105 → 23.649 | 45.22 → 41.70 | 62.69 → 56.28 |
+| Flex 1344×768 | 2027 | 27.423 → 23.822 | 45.77 → 42.00 | 64.50 → 56.42 |
+| Turbo 448×256 | 2026 | 0.160 → 0.145 | 1.166 → 1.175 | 9.76 → 10.46 |
+| Turbo 448×256 | 2027 | 0.160 → 0.142 | 1.182 → 1.188 | 14.22 → 10.62 |
+
+All four pairs of MP4s matched byte for byte. Full-size attention saved 3.53 s on average (12.9%). The measured wall time difference also includes substantial variation in Qwen, DiT loading and decoding. Preview saved 16 ms in attention with no measurable improvement in overall denoising.
+
+The kernel still evaluates all query/key pairs and accumulates in FP32. A single TMA transaction brings each 9 KiB KV tile into one of two shared memory slots. A transaction barrier tracks each slot across iterations. The kernel reuses group maxima from online softmax to quantize probabilities, exchanges packed E4M3 scales between lane pairs and loads the two V scales for each pair of MMA fragments together.
+
+Nsight Compute on synthetic FP8 QKV at 39,932 rows and 56 heads of width 128 measured the following counters for the main `flash4` kernel. GPU clocks varied between runs. Elapsed cycles fell 13.6%. The kernel used 128 registers per thread with no spills. Compute Sanitizer reported no errors in memcheck, racecheck or synccheck at 513 rows.
+
+| Counter | Before | After |
+|---|---:|---:|
+| SM frequency | 2.67 GHz | 2.58 GHz |
+| Elapsed cycles | 224.26 M | 193.66 M |
+| Tensor pipeline active, elapsed | 61.15% | 70.80% |
+| DRAM throughput | 1.93% | 2.24% |
+| L2 hit rate | 99.16% | 99.49% |
+| Achieved occupancy | 33.25% | 33.24% |
+
+With the same benchmark linked against the old and new kernels in ABBA order, median times for 39,932 rows were 92.64, 82.08, 82.40 and 93.54 ms. For 4,988 rows they were 1.70, 1.55, 1.56 and 1.72 ms.
+
+To estimate remaining overhead, a separate diagnostic replaced online softmax and probability scaling with direct FP4 conversion of the scores. This retained the KV transfers and all 33 MMA instructions per warp per tile but produced invalid attention values. It ran in 64–66 ms versus 81–83 ms after warmup for the complete operation. The gap includes scheduling changes and gives a scale for the cost of normalization. The shipping kernel computes full softmax. With 23.74 s spent in attention per five-second Flex clip, each further 5% reduction would save about 1.19 s.
+
+The optional benchmark runs without model files. It reports the median and range of five CUDA event batches after warmup. Pass a single row count to isolate a shape. Run profiling separately from timing.
+
+```sh
+cmake --build build --target bench_attention
+build/bench_attention
+ncu --kernel-name regex:flash4 --launch-skip 1 --launch-count 1 --clock-control none \
+    --section SpeedOfLight --section Occupancy --section MemoryWorkloadAnalysis \
+    --metrics sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed build/bench_attention 39932
+```
+
 ### Sulphur-3 Ref2VA presets
 
 Each row measures a new CLI process on the 16 GB RTX 5080 under WSL2 with `--profile`, 120 frames at 24 FPS and stereo audio. The [fox prompt](tests/prompts/video-fox.txt) and reference were fixed (PNG SHA256 `4dac9e2afd537d0199401caa0d49ce49dd161558d8c96adab601586d2de8bb95`). All times are seconds. Attention is part of denoising. Wall includes loading, NVENC, audio, muxing and shutdown. Filesystem cache state varies between runs.

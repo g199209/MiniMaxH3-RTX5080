@@ -56,6 +56,8 @@ if(BUILD_TESTING)
     set_tests_properties(invalid_count PROPERTIES WILL_FAIL TRUE)
     add_executable(test_encoder EXCLUDE_FROM_ALL tests/encoder.cpp)
     target_link_libraries(test_encoder PRIVATE h3core)
+    add_executable(bench_attention EXCLUDE_FROM_ALL tests/bench_attention.cu)
+    target_link_libraries(bench_attention PRIVATE h3core)
 endif()
 
 option(H3_VIDEO "Build the H3 video CLI and offline NVFP4 converter" ON)
