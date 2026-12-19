@@ -1,0 +1,98 @@
+# Local H3 video
+
+Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS H.264 MP4 with 32 kHz stereo AAC. The CLI calls ffmpeg for media I/O and uses NVENC by default. Select `--encoder x264` for CPU encoding. Use a fresh output name for each invocation.
+
+## Video models
+
+Use a Linux filesystem for all inputs to the runtime. The default model directory is `models/video` or `$H3_MODELS/video`. The video subcommand accepts `--models DIR` pointing directly at that directory. Keep the files for the desired tasks and share the encoder, tokenizer and VAEs.
+
+```text
+models/video/
+  text_encoders/
+    qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+    qwen2-tokenizer/{vocab.json,merges.txt,tokenizer_config.json}
+  vae/
+    minimax_h3_video_vae_int8_convrot.safetensors
+    minimax_h3_audio_vae_fp32.safetensors
+  diffusion_models/
+    minimax-h3-fl2va-nvfp4.safetensors
+    minimax-h3-ref2va-nvfp4.safetensors
+    minimax-h3-singularity-v1.3-ref2va-nvfp4.safetensors
+  loras/
+    pika_h3_flex_fl2va_v1_bf16.safetensors
+    minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
+```
+
+The Qwen checkpoint and tokenizer already used for images can be linked here. Use the [Comfy-Org H3 files](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main) for the VAEs, Qwen and acceleration adapters. Use the [FL2VA and Ref2VA NVFP4 weights](https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/tree/main/dit) or [Singularity v1.3 NVFP4](https://huggingface.co/sfumato-ai/MiniMax-H3-Singularity/tree/main/v1.3) directly. [Checksums](video-models.sha256) identify the specific test files, including optional models. The tested local Ref2VA is an earlier calibration.
+
+| `--model` | Default task | Default schedule |
+|---|---|---|
+| `fl2va` | Text or first and/or last frame | Flex, 6 LCM updates |
+| `ref2va` | One or more reference assets, optionally with keyframes | Turbo, 4 LCM updates |
+| `singularity` | v1.3 hybrid, text or references | Base, 25 Euler updates |
+| `singularity-v2` | Converted `singularity-v2-nvfp4.safetensors` | Base |
+| `sulphur-3` | Converted `sulphur-3-nvfp4.safetensors`, text or keyframes | Base |
+| `sulphur-3-ref2va` | Converted `sulphur-3-ref2va-nvfp4.safetensors`, reference input | Base |
+| File path | Explicit compatible video DiT | Base |
+
+Omitting `--model` selects FL2VA unless a reference or reused audio is supplied. Use `--lora none` for unaccelerated base weights. `--lora flex`, `--lora turbo` or `--lora FILE` add a runtime adapter on top of the SVDQuant residual. The supported acceleration layout uses rank 384 for joint QKV and 128 for the other projections. The optional FL Turbo and Ref Flex filenames are `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` and `pika_h3_flex_ref2va_v1_bf16.safetensors`. For a folded adapter, set `--schedule flex` or `--schedule turbo` and omit `--lora` to avoid applying the same adapter twice. An explicit `--steps N` overrides the preset step count.
+
+## Generation
+
+```sh
+build/h3 video --prompt "A blue kingfisher on a wet branch turns its head and sings over a bubbling stream." \
+  --seed 2026 --profile -o bird.mp4
+
+build/h3 video --first-frame start.png --last-frame end.png \
+  --prompt "The camera tracks a fox walking across the snow." -o crossing.mp4
+
+build/h3 video --ref fox.png --ref motion.mp4 --ref birds.wav \
+  --prompt "The fox from <Picture 1> walks as in <Video 1>. Birdsong in the distance." \
+  --duration 5 --size 1344x768 -o meadow.mp4
+
+build/h3 video --model singularity --ref scene.jpg --lora turbo \
+  --prompt "Slowly approach the red boat in <Picture 1>. Mist drifts across the water." -o lake.mp4
+```
+
+- Omit either keyframe to use only the other. The model conditions on the endpoints. Their exact pixels may change.
+- Repeat `--ref` for PNG/JPEG images, MP4/MKV/MOV/WebM video or WAV/MP3/M4A/FLAC/AAC audio. References are indexed separately by type. Audio tracks from videos precede standalone audio. Reference video is sampled at 24 FPS for the VAE and 2 FPS in pairs for Qwen. Use `--reuse-audio FILE` for a fixed soundtrack instead of a soft audio reference. Short reused audio is padded and long audio is trimmed to output duration. `--silent` omits the final audio track.
+- `--size` uses multiples of 32. `--duration` accepts integer seconds from 1 to 15. Short clips below four seconds are useful smoke tests. The model uses a 5 + 17k frame lattice. The mux stage uniformly selects frames including both endpoints and retimes generated audio to the requested duration.
+- The CLI passes prompts directly to the encoder. See the [H3 prompt guide](https://github.com/MiniMax-AI/MiniMax-H3/tree/main/skills/h3-prompt-writing/references) for shot descriptions, dialogue and sound. This is local base inference without hosted prompt rewriting or 2K regeneration.
+- `--attention auto` uses the same hybrid policy as image generation. Force `fp4` or `fp8` for comparisons. `--profile` emits per-step GPU event times. Text and vision have a combined 16,384-token budget. The AV sequence limit is 131,072 rows, including all reference and target rows. VRAM and host memory can limit the usable size sooner. Dense attention scales quadratically with sequence length.
+
+## Offline conversion
+
+The common runtime consumes self-contained NVFP4 with E2M1 codes, group size 16, E4M3 scales, a smooth factor per input channel and rank-32 BF16 corrections. The four main projections per transformer block are quantized. The refiner and heads use floating point. Use pruned Comfy BF16 or INT8 ConvRot sources. Native NVFP4 models already conforming to this layout need no conversion.
+
+```sh
+build/h3 convert --input s3.safetensors -o models/video/diffusion_models/sulphur-3-nvfp4.safetensors
+
+build/h3 convert --input minimax_h3_fl2va_pruned_int8_convrot.safetensors \
+  --fold models/video/loras/pika_h3_flex_fl2va_v1_bf16.safetensors -o flex.h3
+build/h3 video --model ./flex.h3 --schedule flex --prompt "A falling leaf lands on a pond." -o leaf.mp4
+```
+
+Use `.safetensors` for the portable NVFP4 output. The optional `.h3` export first converts to NVFP4 if needed, then precomputes cuBLASLt scale tiling and folds smoothing into the rank-32 down factors. Blocks can be uploaded contiguously. The private tensor namespace distinguishes these files from portable checkpoints. For a quantize-and-pack operation allow disk space for both outputs during conversion.
+
+The build places `assets/h3-act-scales.safetensors` beside the executable. Keep it there when moving the converter or provide `--act-scales FILE`. `--hessians DIR` optionally supplies existing calibration data. The default conversion uses the bundled activation statistics, so results can differ from models with separately collected per-model Hessians.
+
+### Additional input formats
+
+[Singularity v2](https://huggingface.co/WarmBloodAban/Minimax-h3_Singularity) in full Comfy BF16 form first needs the time embedder mapped to an eight-dimensional basis. The optional Python tool uses PyTorch and safetensors, fits the post-SiLU time curve at 1,025 samples, and projects all 51 AdaLN layers. Allow about 40 GB for the intermediate file. The runtime never imports Python.
+
+```sh
+python3 tools/prepare_video.py full-bf16.safetensors pruned.safetensors
+build/h3 convert --input pruned.safetensors -o models/video/diffusion_models/singularity-v2-nvfp4.safetensors
+```
+
+For [Sulphur-3](https://huggingface.co/SulphurAI/Sulphur-3) use the BF16 source directly. The optional Corrector is a separate network and is outside this pipeline. If only the grouped `asym_w4a8_int8` checkpoint is available, install `comfy-kitchen==0.2.39` and run `python3 tools/prepare_video.py --w4a8 input.safetensors pruned.safetensors` before conversion. Expect additional error from requantizing 4-bit weights.
+
+## Validation
+
+```sh
+ctest --test-dir build --output-on-failure
+python3 -m unittest discover -s tests
+python3 tests/video_smoke.py --binary build/h3
+```
+
+The last command requires both default video checkpoints and their acceleration adapters. It generates five short clips, including two-endpoint conditioning and mixed references, then checks the frame count, timing, audio mode and decode integrity.

@@ -1,21 +1,25 @@
-# MiniMax H3 Image on RTX 5080
+# MiniMax H3 on RTX 5080
 
-A single-process Linux CLI for text-to-image and multi-reference generation on the 16 GB RTX 5080. The engine implements Qwen3-VL, the 50-block H3 Image DiT with six PDD steps, and both directions of the image VAE in C++ and CUDA. It writes RGB PNG files. All inference runs locally.
+A one-shot Linux CLI for local MiniMax H3 image and video generation on the 16 GB RTX 5080. The C++ and CUDA runtime shares its streamed Qwen3-VL encoder, NVFP4 rank-32 transformer projections and dense attention kernels across both workloads.
+
+- `h3 generate` produces RGB PNG images from text and optional image references.
+- [`h3 video`](VIDEO.md) produces an H.264 MP4 with synchronized stereo AAC. It accepts text, opening and closing frames and image, video and audio references.
+- [`h3 convert`](VIDEO.md#offline-conversion) converts supported video weights and can fold acceleration LoRAs before quantization.
 
 ## Build
 
 Tested on Ubuntu 24.04 under WSL2 with a CUDA 13.5-capable host driver, CUDA Toolkit 13.3, cuDNN 9.29 for CUDA 13, and CMake 4.1.2. The build needs a C++23 compiler, nvcc with C++20 support, and the development headers for CUDA and cuDNN. The engine targets SM120. The NVFP4 attention translation unit targets `sm_120a` for architecture-specific Tensor Core instructions.
 
 ```sh
-sudo apt-get install -y build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev
+sudo apt-get install -y git ffmpeg build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts use Python 3.
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The video build additionally fetches [Tela v0.5.20](https://github.com/sfumato-ai/tela/tree/v0.5.20) at a pinned commit and statically links H3 components. For offline builds pass `-DFETCHCONTENT_SOURCE_DIR_TELA=...` with the Tela repository root. Use `-DH3_VIDEO=OFF` for an image-only build. Video media I/O uses ffmpeg and ffprobe on PATH. Benchmarking, comparison and optional checkpoint preparation use Python 3.
 
-## Models
+## Image models
 
 Place the following files together on the local Linux filesystem. Use `--models DIR` to override `H3_MODELS`. The default is `models` in the current working directory. It does not download weights.
 
@@ -93,7 +97,7 @@ Open `outputs/comparison/index.html` and click on a preview to move the 100% cro
 - Background workers queue readahead for two layers at a time. A bounded ring of pinned buffers stages weight transfers. Qwen streams 50 layers, expanding Comfy NVFP4 into BF16 for each projection. Reference images feed both the vision transformer and the causal VAE encoder.
 - The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse adaptive RMSNorm and NVFP4 packing. The rank-32 up projections run inside the QKV, SwiGLU and residual kernels using BF16 Tensor Core instructions. VAE patch assembly and overlap blending run on the GPU. The native attention kernel evaluates dense QK and PV with block-scaled E2M1 operands and FP32 accumulators. K centering and per-group scale selection reduce quantization error. Each CTA stages two K/V tiles and uses online softmax, with the denominator computed from the same packed probabilities as the numerator. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
 - The VRAM planner checks CUDA and NVML before allocating the DiT. When necessary it distributes nonresident blocks across the forward pass and prefetches them through a device slot on a separate stream. Up to 16 blocks can be staged in pinned host memory. Desktop memory use can change while a job runs.
-- The engine supports this checkpoint family and image inference only. The [Tela v0.5.20 source](https://github.com/sfumato-ai/tela/tree/v0.5.20) served as a reference for tensor layouts and numerical comparisons. Running the CLI requires no Tela installation.
+- The image implementation used Tela as a reference for tensor layouts and numerical comparisons. The video build reuses its AV codecs, conditioning layout, sampler primitives and quantizer. Running the CLI requires no separate Tela installation.
 
 ## License
 
