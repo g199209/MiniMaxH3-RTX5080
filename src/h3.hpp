@@ -140,3 +140,15 @@ vector<B> encode_text(const Options &, const Prompt &, const vector<Image> &);
 vector<B> encode_image(const File &, const Image &);
 vector<vector<float>> generate(const Options &, const Conditioning &, const vector<Image> &);
 Image decode(const File &, const vector<float> &, int w, int h);
+template <class T> Buffer upload(const vector<T> &v) {
+    Buffer b(v.size() * sizeof(T));
+    gpu(cudaMemcpy(b.ptr, v.data(), b.bytes, cudaMemcpyHostToDevice));
+    return b;
+}
+template <class T> vector<T> download(const T *src, size_t n) {
+    vector<T> v(n);
+    gpu(cudaMemcpy(v.data(), src, n * sizeof(T), cudaMemcpyDeviceToHost));
+    return v;
+}
+inline float2 rotation(float angle) { return {std::cos(angle), std::sin(angle)}; }
+void gated_product(B *, const B *, const B *, int);

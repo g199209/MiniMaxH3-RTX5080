@@ -167,3 +167,13 @@ void quant(void *out, void *sc, const B *x, const B *s, int m, int k, bool mul) 
     pack4<<<(m * k / 16 + 255) / 256, 256>>>((uint64_t *)out, (unsigned char *)sc, x, s, m * k / 16, k / 16,
                                              mul);
 }
+__global__ void product_kernel(B *y, const B *a, const B *b, int n) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    if (i < n) {
+        float v = a[i];
+        y[i] = float(b[i]) * v / (1 + __expf(-v));
+    }
+}
+void gated_product(B *y, const B *a, const B *b, int n) {
+    product_kernel<<<(n + 255) / 256, 256>>>(y, a, b, n);
+}

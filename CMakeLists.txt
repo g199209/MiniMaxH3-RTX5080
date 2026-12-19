@@ -25,3 +25,7 @@ enable_testing()
 add_executable(test_ops tests/ops.cpp)
 target_link_libraries(test_ops PRIVATE h3core)
 add_test(NAME ops COMMAND test_ops)
+target_sources(h3core PRIVATE src/text.cpp src/prompt.cpp)
+
+add_executable(test_encoder EXCLUDE_FROM_ALL tests/encoder.cpp)
+target_link_libraries(test_encoder PRIVATE h3core)
