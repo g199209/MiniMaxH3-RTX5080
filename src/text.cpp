@@ -2,7 +2,7 @@
 #include "prefetch.hpp"
 namespace {
 constexpr int dim = 5120, ff = 25600;
-void vision(Weights &w, const Image &img, B *output, B *deep, int stride) {
+void vision(Weights &w, const Image &img, const uint8_t *second, B *output, B *deep, int stride) {
     const int W = img.w / 16, H = img.h / 16, n = W * H, d = 1152, m = n / 4;
     vector<B> pixels(n * 1536), pos(n * d);
     vector<float2> rope(n * 36);
@@ -12,7 +12,8 @@ void vision(Weights &w, const Image &img, B *output, B *deep, int stride) {
         int y = i / (2 * W) * 2 + i % 4 / 2, x = (i / 4 % (W / 2)) * 2 + i % 2;
         for (int k = 0; k < 1536; k++) {
             int a = y * 16 + k / 16 % 16, b = x * 16 + k % 16;
-            pixels[i * 1536 + k] = img.rgb[(a * img.w + b) * 3 + k / 512] * (2.f / 255) - 1;
+            auto *pixels_in = second && (k / 256) % 2 ? second : img.rgb.data();
+            pixels[i * 1536 + k] = pixels_in[(a * img.w + b) * 3 + k / 512] * (2.f / 255) - 1;
         }
         for (int j = 0; j < 36; j++)
             rope[i * 36 + j] = rotation((j < 18 ? y : x) * std::pow(10000.f, -(j % 18) / 18.f));
@@ -59,7 +60,8 @@ void vision(Weights &w, const Image &img, B *output, B *deep, int stride) {
     merger(3);
 }
 } // namespace
-vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &imgs) {
+vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &imgs,
+                      const vector<vector<unsigned char>> &second) {
     File f(o.models / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
     Prefetch prefetch(f, "model.layers.", 50);
     int n = p.ids.size(), m = (n + 127) / 128 * 128;
@@ -81,7 +83,8 @@ vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &im
     if (!imgs.empty()) {
         Weights v(f, 1920 * MiB);
         for (size_t j = 0; j < imgs.size(); j++)
-            vision(v, imgs[j], x.at() + p.starts[j] * dim, depth.at() + p.starts[j] * dim, n * dim);
+            vision(v, imgs[j], second.empty() || second.at(j).empty() ? nullptr : second[j].data(),
+                   x.at() + p.starts[j] * dim, depth.at() + p.starts[j] * dim, n * dim);
     }
     Buffer deq(256 * MiB);
     Weights w(f, 264 * MiB);

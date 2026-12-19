@@ -170,7 +170,8 @@ struct Conditioning {
     vector<int> tags;
     vector<vector<B>> refs;
 };
-vector<B> encode_text(const Options &, const Prompt &, const vector<Image> &);
+vector<B> encode_text(const Options &, const Prompt &, const vector<Image> &,
+                      const vector<vector<unsigned char>> &second = {});
 vector<B> encode_image(const File &, const Image &);
 using ImageSink = std::function<void(int, Image)>;
 void generate(const Options &, const Conditioning &, const vector<Image> &, const File &vae, const ImageSink &);

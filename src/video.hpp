@@ -12,6 +12,8 @@ struct Options {
     AttentionMode attention = AttentionMode::Auto;
     tela::engine::PackSettings pack;
 };
+tela::engine::Prompt encode(const tela::engine::CodecPaths &, const tela_inputs &,
+                            const tela::engine::Geometry &, const tela::engine::KeyframeInputs &);
 void resolve(Options &);
 void validate(const File &);
 int convert_model(int, char **);

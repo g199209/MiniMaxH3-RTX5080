@@ -388,8 +388,7 @@ int run(int argc, char **argv) {
     codecs.check_required(!inputs.keys.empty() || in.sheet_count || in.guide_count, true, false, !o.silent);
     stage.log("init");
     codecs.start_prep(in, g, true, !o.silent);
-    e.prompt =
-        codecs.encode_prompt(in, g, arena, nullptr, false, nullptr, false, "<Picture %d>: ", &inputs.keys);
+    e.prompt = encode(cp, in, g, inputs.keys);
     stage.log("text");
     e.sheets = codecs.encode_sheets(in, g, arena, nullptr);
     e.keyframes = codecs.encode_keyframes(inputs.keys, g, arena, nullptr);
