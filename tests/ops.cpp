@@ -57,7 +57,9 @@ void test_sdpa() {
 void test_flash4() {
     constexpr int d = 128, heads = 56, a = d * heads;
     auto weights = upload(vector<B>(d, B(1)));
-    for (int n : {64, 65, 127, 129, 257}) {
+    // 512 and 513 exercise both TMA slots over multiple parity wraps,
+    // with a full last tile and a single valid key respectively.
+    for (int n : {64, 65, 127, 129, 257, 512, 513}) {
         vector<B> x(3 * n * a, B(0));
         auto rope = upload(vector<float2>(n * 48, make_float2(1, 0)));
         Buffer work(n * a * 3), out(n * a * 2);

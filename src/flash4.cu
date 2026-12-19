@@ -18,7 +18,7 @@ struct alignas(16) KV {
     uint4 k[8][32];
     uint4 v[8][32];
     uint2 ks[8][8];
-    U vs[16][8];
+    uint2 vs[8][8];
 };
 static_assert(sizeof(KV) == 9216);
 // MMA outputs two adjacent columns in two rows separated by eight.
@@ -33,10 +33,6 @@ __device__ __forceinline__ void mma4(F &acc, uint4 a, uint2 b, U sa, U sb) {
         : "+f"(acc.a), "+f"(acc.b), "+f"(acc.c), "+f"(acc.d)
         : "r"(a.x), "r"(a.y), "r"(a.z), "r"(a.w), "r"(b.x), "r"(b.y), "r"(sa), "h"(selector), "r"(sb));
 }
-__device__ __forceinline__ float fmax4(float x) {
-    x = fmaxf(x, __shfl_xor_sync(0xffffffff, x, 1));
-    return fmaxf(x, __shfl_xor_sync(0xffffffff, x, 2));
-}
 __device__ __forceinline__ U code(float a, float b) {
     return __nv_cvt_float2_to_fp4x2(make_float2(a, b), __NV_E2M1, cudaRoundNearest);
 }
@@ -49,14 +45,29 @@ __device__ __forceinline__ void adjust(F &x, float a, float b) {
     x.c *= b;
     x.d *= b;
 }
-__device__ __forceinline__ void fetch(KV &dst, const KV *src) {
-#pragma unroll
-    for (int j = threadIdx.x; j < sizeof(KV) / 16; j += 128) {
-        U to = __cvta_generic_to_shared((uint4 *)&dst + j);
-        asm volatile("cp.async.cg.shared.global [%0], [%1], 16;" ::"r"(to), "l"((const uint4 *)src + j)
+// One TMA transaction fills an entire 9 KiB KV tile. Each slot owns a
+// separate transaction barrier. The parity flips on each reuse of that slot.
+using Barrier = unsigned long long;
+__device__ __forceinline__ void fetch(KV &dst, const KV *src, Barrier &barrier) {
+    if (threadIdx.x == 0) {
+        U addr = __cvta_generic_to_shared(&dst);
+        U ready = __cvta_generic_to_shared(&barrier);
+        asm volatile("mbarrier.arrive.expect_tx.release.cta.shared::cta.b64 _, [%0], %1;" ::"r"(ready),
+                     "n"(sizeof(KV))
                      : "memory");
+        asm volatile(
+            "cp.async.bulk.shared::cta.global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];" ::"r"(addr),
+            "l"(src), "n"(sizeof(KV)), "r"(ready)
+            : "memory");
     }
-    asm volatile("cp.async.commit_group;" ::: "memory");
+}
+__device__ __forceinline__ void wait_tile(Barrier &barrier, U parity) {
+    U ready = __cvta_generic_to_shared(&barrier);
+    asm volatile("{ .reg .pred done; wait_kv: "
+                 "mbarrier.try_wait.parity.acquire.cta.shared::cta.b64 done, [%0], %1; "
+                 "@!done bra wait_kv; }" ::"r"(ready),
+                 "r"(parity)
+                 : "memory");
 }
 __global__ void __launch_bounds__(128, 4)
     flash4(const QTile *__restrict__ queries, const KV *__restrict__ cache, BF *__restrict__ out, int n,
@@ -67,7 +78,14 @@ __global__ void __launch_bounds__(128, 4)
     int warp = blockIdx.x * 4 + threadIdx.x / 32;
     int r0 = warp * 16;
     const KV *base = cache + h * tiles;
-    fetch(smem[0], base);
+    __shared__ Barrier bar[2];
+    if (threadIdx.x < 2) {
+        U ready = __cvta_generic_to_shared(&bar[threadIdx.x]);
+        asm volatile("mbarrier.init.shared::cta.b64 [%0], 1;" ::"r"(ready) : "memory");
+        asm volatile("fence.proxy.async.shared::cta;" ::: "memory");
+    }
+    __syncthreads();
+    fetch(smem[0], base, bar[0]);
     uint4 q[2];
     uint2 qs;
     if (r0 < n) {
@@ -86,11 +104,11 @@ __global__ void __launch_bounds__(128, 4)
     float m0 = -1e30f, m1 = m0, l0 = 0, l1 = 0;
 #pragma unroll 1
     for (int t = 0; t < tiles; t++) {
-        // Wait before reuse: all four warps must have consumed the old tile.
-        asm volatile("cp.async.wait_group 0;" ::: "memory");
+        wait_tile(bar[t % 2], (t / 2) & 1);
+        // The other slot may still be in use by a slower warp.
         __syncthreads();
         if (t + 1 < tiles)
-            fetch(smem[(t + 1) % 2], base + t + 1);
+            fetch(smem[(t + 1) % 2], base + t + 1, bar[(t + 1) % 2]);
         const KV &tile = smem[t % 2];
         F a[8] = {};
 #pragma unroll
@@ -110,26 +128,37 @@ __global__ void __launch_bounds__(128, 4)
                     a[j].b = a[j].d = -1e30f;
             }
         }
-        float x0 = -1e30f, x1 = x0;
+        // Two lanes share a 16-key quantization group. The exponential is
+        // monotone, so these maxima also give the peak probabilities below.
+        float g0[2], g1[2];
 #pragma unroll
-        for (int j = 0; j < 8; j++) {
-            x0 = fmaxf(x0, fmaxf(a[j].a, a[j].b));
-            x1 = fmaxf(x1, fmaxf(a[j].c, a[j].d));
+        for (int j = 0; j < 2; j++) {
+            int b = j * 4;
+            float x0 = -1e30f, x1 = x0;
+#pragma unroll
+            for (int i = 0; i < 4; i++) {
+                x0 = fmaxf(x0, fmaxf(a[b + i].a, a[b + i].b));
+                x1 = fmaxf(x1, fmaxf(a[b + i].c, a[b + i].d));
+            }
+            g0[j] = fmaxf(x0, __shfl_xor_sync(0xffffffff, x0, 1));
+            g1[j] = fmaxf(x1, __shfl_xor_sync(0xffffffff, x1, 1));
         }
         constexpr float scale = 1.44269504089f * 0.08838834765f;
-        float next0 = fmaxf(m0, fmax4(x0) * scale), next1 = fmaxf(m1, fmax4(x1) * scale);
-        // All 16 rows in the warp can keep their accumulators unchanged
-        // when this key tile did not raise any running softmax maximum.
-        if (__any_sync(0xffffffff, next0 > m0 || next1 > m1)) {
+        float x0 = fmaxf(g0[0], g0[1]) * scale, x1 = fmaxf(g1[0], g1[1]) * scale;
+        // Only exchange maxima with the other lane pair if some row
+        // in the warp needs a new softmax scale.
+        if (__any_sync(0xffffffff, x0 > m0 || x1 > m1)) {
+            float next0 = fmaxf(m0, fmaxf(x0, __shfl_xor_sync(0xffffffff, x0, 2)));
+            float next1 = fmaxf(m1, fmaxf(x1, __shfl_xor_sync(0xffffffff, x1, 2)));
             float corr0 = exp2f(m0 - next0), corr1 = exp2f(m1 - next1);
             l0 *= corr0;
             l1 *= corr1;
 #pragma unroll
             for (int j = 0; j < 16; j++)
                 adjust(o[j], corr0, corr1);
+            m0 = next0;
+            m1 = next1;
         }
-        m0 = next0;
-        m1 = next1;
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             a[j].a = exp2f(a[j].a * scale - m0);
@@ -144,27 +173,21 @@ __global__ void __launch_bounds__(128, 4)
 #pragma unroll
         for (int j = 0; j < 2; j++) {
             int b = j * 4;
-            float ma = 0, mb = 0;
-#pragma unroll
-            for (int i = 0; i < 4; i++) {
-                ma = fmaxf(ma, fmaxf(a[b + i].a, a[b + i].b));
-                mb = fmaxf(mb, fmaxf(a[b + i].c, a[b + i].d));
-            }
-            ma = fmaxf(ma, __shfl_xor_sync(0xffffffff, ma, 1));
-            mb = fmaxf(mb, __shfl_xor_sync(0xffffffff, mb, 1));
-            __nv_fp8_e4m3 sa(fmaxf(1.f / 512, ma * (2048.f / 6))), sb(fmaxf(1.f / 512, mb * (2048.f / 6)));
-            float ia = 2048.f / float(sa), ib = 2048.f / float(sb);
-            // Each adjacent pair of lanes supplies the scales for
-            // the two query rows. Exchange with the next pair for K=64.
-            U byte = lane % 2 ? sb.__x : sa.__x;
-            U pair = (byte << 8) | byte;
-            pair = __byte_perm(pair, __shfl_xor_sync(0xffffffff, pair, 2), lane % 4 < 2 ? 0x40 : 0x04);
-            ps |= (pair & 65535) << (16 * j);
+            float ma = exp2f(g0[j] * scale - m0), mb = exp2f(g1[j] * scale - m1);
+            __nv_fp8x2_e4m3 scales(
+                make_float2(fmaxf(1.f / 512, ma * (2048.f / 6)), fmaxf(1.f / 512, mb * (2048.f / 6))));
+            float2 sf = static_cast<float2>(scales);
+            float ia = 2048.f / sf.x, ib = 2048.f / sf.y;
+            ps |= U(scales.__x) << (16 * j);
             ((U *)&p)[j * 2] = pack8(a[b].a * ia, a[b].b * ia, a[b + 1].a * ia, a[b + 1].b * ia,
                                      a[b + 2].a * ia, a[b + 2].b * ia, a[b + 3].a * ia, a[b + 3].b * ia);
             ((U *)&p)[j * 2 + 1] = pack8(a[b].c * ib, a[b].d * ib, a[b + 1].c * ib, a[b + 1].d * ib,
                                          a[b + 2].c * ib, a[b + 2].d * ib, a[b + 3].c * ib, a[b + 3].d * ib);
         }
+        // Interleave scales from both lane pairs in key order. Even lanes
+        // supply the first query row and odd lanes the row eight below it.
+        U selector = (lane & 2 ? 0x2604u : 0x6240u) + (lane & 1) * 0x1111u;
+        ps = __byte_perm(ps, __shfl_xor_sync(0xffffffff, ps, 2), selector);
         // Multiply the packed probabilities by ones (E2M1 code 2,
         // scale 0x38). Normalizing by this same quantized mass avoids
         // darkening and removes a separate cross-lane sum.
@@ -175,8 +198,8 @@ __global__ void __launch_bounds__(128, 4)
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             uint4 v = tile.v[j][lane];
-            mma4(o[2 * j], p, {v.x, v.y}, ps, tile.vs[j * 2][lane / 4]);
-            mma4(o[2 * j + 1], p, {v.z, v.w}, ps, tile.vs[j * 2 + 1][lane / 4]);
+            mma4(o[2 * j], p, {v.x, v.y}, ps, tile.vs[j][lane / 4].x);
+            mma4(o[2 * j + 1], p, {v.z, v.w}, ps, tile.vs[j][lane / 4].y);
         }
     }
     float i0 = 1.f / l0, i1 = 1.f / l1;
@@ -306,7 +329,9 @@ __global__ void packv(KV *kv, const __nv_fp8_e4m3 *src, int n, int tiles) {
         uint2 word = quantize16(v, scale);
         int bind = (ch % 8) * 4 + (group % 2) * 2;
         int elem = (ch / 8 % 2) * 2 + group / 2;
-        ((unsigned char *)tile.vs)[4 * ch + group] = scale;
+        // One uint2 load supplies both 8-column MMA fragments for PV.
+        auto &scales = tile.vs[ch / 16][ch % 8];
+        ((unsigned char *)&scales)[4 * (ch / 8 % 2) + group] = scale;
         ((U *)&tile.v[ch / 16][bind])[elem] = word.x;
         ((U *)&tile.v[ch / 16][bind + 1])[elem] = word.y;
     }
