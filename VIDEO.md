@@ -18,6 +18,19 @@ build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Pi
 build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 ```
 
+### Experimental step reuse
+
+Use `--step-reuse` with the six-step Flex schedule to trade some fidelity for a shorter denoising pass. Full evaluation remains the default. The flag is incompatible with `--fast-preview` and other schedules or step counts.
+
+```sh
+build/h3 video --step-reuse --ref fox.png --seed 2026 \
+    --prompt "The fox in <Picture 1> turns toward the camera." -o reuse.mp4
+```
+
+Steps 1 and 2 run in full. Steps 3 and 5 also run in full and save the joint hidden-state change across blocks 4 through 31 (one-based). Steps 4 and 6 apply the preceding change to their own input at block 4, then recompute blocks 32 through 50. All executed attention layers remain dense. The sampler still performs six updates. The residual lives on the GPU for one clip and requires 10,752 bytes per sequence row (about 409 MiB at 39,932 rows).
+
+This approximation can change detail, movement and generated audio at the same seed. Prefer the default when these details matter. Use `--profile` to see `gpu_cache_ms` on steps 3 and 5 and `gpu_reuse_ms` on steps 4 and 6.
+
 ## Video models
 
 Use a Linux filesystem for all inputs to the runtime. The default model directory is `models/video` or `$H3_MODELS/video`. The video subcommand accepts `--models DIR` pointing directly at that directory. Keep the files for the desired tasks and share the encoder, tokenizer and VAEs.
@@ -139,7 +152,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates seven short clips covering text, keyframes, mixed references, preview and explicit overrides. It checks the selected model, adapter, schedule, step count, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates eight short clips covering text, keyframes, mixed references, step reuse, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, size, frame count, timing, audio mode and decode integrity.
 
 ## Comparing performance and quality
 
@@ -149,6 +162,8 @@ Run each build with the same reference and seeds, using a new output directory. 
 python3 tools/benchmark_video.py --ref fox.png --prompt-file tests/prompts/video-fox.txt \
     --seeds 2026 2027 --output outputs/trial
 ```
+
+Add `--compare-reuse` to time the full-size preset with and without step reuse. The script alternates execution order across seeds and retains the log and MP4 for each run.
 
 Run quality evaluation separately to keep GPU memory and timing independent. The optional evaluator uses Python with NumPy, OpenCV, PyTorch, torchvision, timm and PIQ. The tested versions include PyTorch 2.9.1, torchvision 0.24.1, timm 1.0.22 and PIQ 0.8.0. Download the [DINO ViT-B/16 backbone](https://dl.fbaipublicfiles.com/dino/dino_vitbase16_pretrain/dino_vitbase16_pretrain.pth) into the local metrics directory. PIQ downloads [BRISQUE weights](https://github.com/photosynthesis-team/piq/releases/download/v0.4.0/brisque_svm_weights.pt) on first use or reads them from `$TORCH_HOME/hub/checkpoints`.
 

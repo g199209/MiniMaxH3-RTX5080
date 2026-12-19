@@ -2,6 +2,52 @@
 
 ## Video inference
 
+### Cross-step reuse
+
+The [experimental option](VIDEO.md#experimental-step-reuse) keeps the six Flex sampler updates and dense attention. On steps 3 and 5, for the mapping F through blocks 4–31, save the BF16 difference F(x) − x. On the next step, replace just that block range by y + F(x) − x, where y is the new input. New sampler noise makes y different from x. The outer 22 blocks still run. The two hits save 56 of 300 block evaluations. One joint residual occupies 409.46 MiB at 39,932 rows and is released before VAE decode.
+
+The same build ran both modes in alternating order using the fox prompt and reference below. The RTX 5080 generated 120 frames at 1344×768, 24 FPS, with stereo audio. Each row represents a fresh CLI invocation. Attention is included in DiT. Times are seconds.
+
+| Seed | Mode | Qwen | DiT load | Attention | DiT | Wall | DINO reference | Consistency | Flow | BRISQUE | Sobel RMS |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2027 | Dense | 12.49 | 5.56 | 23.41 | 41.83 | 71.36 | 0.86345 | 0.97761 | 1.689 | 23.70 | 8.91 |
+| 2027 | Reuse | 5.13 | 3.65 | 19.07 | 34.22 | 53.46 | 0.86360 | 0.97760 | 1.686 | 24.00 | 8.87 |
+| 2026 | Reuse | 4.36 | 45.72 | 19.03 | 34.02 | 93.99 | 0.86225 | 0.97740 | 1.905 | 23.88 | 8.53 |
+| 2026 | Dense | 4.30 | 3.09 | 23.50 | 41.81 | 59.16 | 0.86136 | 0.97961 | 1.901 | 24.39 | 8.51 |
+
+Mean DiT time fell from 41.82 to 34.12 s (18.4%). Loading dominated the variation in wall time. A repeat of the slow seed 2026 reuse run spent 4.45 s loading DiT, 34.04 s denoising and 53.51 s overall. Its MP4 matched the first reuse run byte for byte.
+
+The two seeds retained the fox's walk and head turn, with small changes in placement and texture. FFmpeg SSIM across all channels was 0.861 for seed 2026 and 0.888 for seed 2027. The generated stereo waveform's RMS level rose by 7.53 and 14.12 dB respectively. These measurements cover one wildlife shot with quiet ambient sound. Use the default for audio-sensitive work.
+
+To run the same pair in both orders, append `--compare-reuse` to the [video benchmark](VIDEO.md#comparing-performance-and-quality) and set `--seeds 2027 2026`.
+
+#### Selecting steps and blocks
+
+For the seed 2026 fox run we sampled 64 video rows after every block. Each value below averages cosine similarity between matching rows of consecutive steps across 50 blocks. Attention uses all 7,168 channels before output projection. Hidden state uses the first 1,024 channels after the MLP residual. The sampling run was separate from timing.
+
+| Step pair | Attention | Hidden state |
+|---|---:|---:|
+| 1 → 2 | 0.492 | 0.212 |
+| 2 → 3 | 0.625 | 0.298 |
+| 3 → 4 | 0.706 | 0.361 |
+| 4 → 5 | 0.784 | 0.447 |
+| 5 → 6 | 0.864 | 0.587 |
+
+The following prototype sweep used the same reference, seed 2026, 1344×768 and 120 frames with generated audio. All timings measure denoising only. Blocks and steps are one-based. The first row uses the uninstrumented dense baseline.
+
+| Reused data | Hit steps | DiT (s) | DINO reference | Consistency | Flow (px/frame) | BRISQUE | Sobel RMS |
+|---|---|---:|---:|---:|---:|---:|---:|
+| None | — | 41.47 | 0.8614 | 0.9796 | 1.90 | 24.39 | 8.51 |
+| Blocks 5–14 | 6 | 40.33 | 0.8625 | 0.9789 | 1.90 | 23.92 | 8.54 |
+| Blocks 7–18 | 4, 6 | 38.60 | 0.8588 | 0.9773 | 1.90 | 24.28 | 8.51 |
+| Blocks 7–18 | 2, 4, 6 | 37.58 | 0.8607 | 0.9769 | 2.02 | 24.56 | 8.15 |
+| Blocks 4–21 | 4, 6 | 36.70 | 0.8627 | 0.9783 | 1.89 | 24.47 | 8.45 |
+| Blocks 4–21 | 2, 4, 6 | 34.25 | 0.8663 | 0.9802 | 2.31 | 26.07 | 8.04 |
+| Blocks 4–31 | 4, 6 | 34.13 | 0.8623 | 0.9774 | 1.91 | 23.88 | 8.53 |
+| FP8 attention outputs, 14 layers | 4, 6 | 39.26 | 0.8590 | 0.9795 | 1.88 | 24.37 | 8.14 |
+
+The 14-layer attention cache took 3.73 GiB and left 28 resident blocks. Reusing the 4–21 residual as early as step 2 changed the opening pose and motion despite high DINO scores. The 4–31 residual on steps 4 and 6 kept the walk and head turn closer to the dense clip at comparable cost. Both the audio and video streams participate in the residual, so the generated soundtrack can change.
+
 ### Dense attention scheduling and the 85% target
 
 The follow-up to `930ab5f` kept dense FP4 attention and the original softmax. The block now finishes using its previous shared slot before each warp waits for the next TMA tile. The reduction starts from the first pair of scores and the kernel issues PV before accumulating the matching probability mass. These operations preserve the order of additions within each accumulator.

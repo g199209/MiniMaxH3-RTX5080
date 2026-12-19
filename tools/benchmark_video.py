@@ -18,6 +18,8 @@ def run(args, prompt, seed, preset):
         cmd.extend(["--models", args.models])
     if preset == "preview":
         cmd.append("--fast-preview")
+    elif preset == "reuse":
+        cmd.append("--step-reuse")
     log = clip.with_suffix(".log")
     with log.open("x") as stream:
         start = time.perf_counter()
@@ -26,6 +28,8 @@ def run(args, prompt, seed, preset):
     text = log.read_text()
     if result.returncode:
         raise RuntimeError(text)
+    if text.count("gpu_reuse_ms=") != (2 if preset == "reuse" else 0):
+        raise RuntimeError(f"Unexpected residual reuse count in {log}")
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", clip, "-f", "null", "-"], check=True)
     times = dict(re.findall(r"^(\w+)_ms=([0-9.]+)$", text, re.MULTILINE))
     attn = sum(float(t) for t in re.findall(r"gpu_attn_ms=([0-9.]+)", text))
@@ -39,14 +43,19 @@ def main():
     parser.add_argument("--ref", type=Path, required=True)
     parser.add_argument("--prompt-file", type=Path, required=True)
     parser.add_argument("--seeds", type=int, nargs="+", default=[2026])
+    parser.add_argument("--compare-reuse", action="store_true",
+                        help="Compare default and --step-reuse, reversing order on alternate seeds")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     prompt = args.prompt_file.read_text().rstrip("\n")
     args.output.mkdir(parents=True, exist_ok=False)
     out = csv.writer(sys.stdout)
     out.writerow(["clip", *(s + "_ms" for s in STAGES), "attention_ms", "wall_s"])
-    for seed in args.seeds:
-        for preset in ("preview", "default"):
+    for index, seed in enumerate(args.seeds):
+        presets = ("preview", "default")
+        if args.compare_reuse:
+            presets = ("reuse", "default") if index % 2 else ("default", "reuse")
+        for preset in presets:
             out.writerow(run(args, prompt, seed, preset))
             sys.stdout.flush()
 
