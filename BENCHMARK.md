@@ -2,6 +2,19 @@
 
 ## Video inference
 
+### Current defaults and remaining costs
+
+With the same fox input and seed 2026, the default six-step Flex process took 47.74 s versus 55.73 s with `--no-step-reuse`. The full run went first. The default, full and preview MP4s each matched the corresponding earlier result byte for byte.
+
+| Mode | Attention | Other DiT | Qwen | DiT load | Decode | Wall |
+|---|---:|---:|---:|---:|---:|---:|
+| Default | 18.79 | 14.71 | 3.14 | 2.55 | 6.24 | 47.74 |
+| `--no-step-reuse` | 23.08 | 17.97 | 3.41 | 2.57 | 6.32 | 55.73 |
+
+Times are seconds. Attention and other DiT sum to the denoising stage. The default spent 14.28 s in the four projection stages, including packing, low-rank corrections and related kernels. A separate synthetic NVFP4 GEMM test used 32 MiB workspace and seven cuBLASLt candidates per shape. It tested 16,384 and 7,168 rows for each projection. Weighting the measured medians by two full chunks and one tail across 244 block evaluations gave potential savings of 0.51 and 0.52 s in two runs. The CLI still uses the original heuristic.
+
+A separate prototype reused blocks 4–31 from step 3 on step 4 of a four-step Flex run. It took 38.20 s overall and 23.56 s in DiT. Against the earlier four-step dense clip, DINO reference was 0.8573 versus 0.8567 and flow was 2.38 versus 2.40 px/frame. The default six-step clip had stronger edges (Sobel RMS 8.53 versus 7.70) and lower motion (1.91 px/frame). This single-seed experiment is excluded from the CLI. `--steps 4` continues to run full evaluation.
+
 ### Cross-step reuse
 
 The [default step reuse mode](VIDEO.md#step-reuse) keeps the six Flex sampler updates and dense attention. On steps 3 and 5, for the mapping F through blocks 4–31, save the BF16 difference F(x) − x. On the next step, replace just that block range by y + F(x) − x, where y is the new input. New sampler noise makes y different from x. The outer 22 blocks still run. The two hits save 56 of 300 block evaluations. One joint residual occupies 409.46 MiB at 39,932 rows and is released before VAE decode.
