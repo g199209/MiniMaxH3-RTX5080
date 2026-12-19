@@ -1,3 +1,4 @@
+#include "backbone.hpp"
 #include "models/h3/config.h"
 #include "models/h3/lora_policy.h"
 #include "video.hpp"
@@ -25,6 +26,11 @@ void validate(const File &file) {
     for (int i = 0; i < 50; ++i) {
         auto prefix = "blocks." + to_string(i) + ".";
         tensor(prefix + "adaln_proj.linear.weight", {96768, 8}, "BF16");
+        tensor(prefix + "adaln_proj.linear.bias", {96768}, file.prepacked ? "BF16" : "F16");
+        for (auto *suffix : {"norm1.weight", "norm2.weight"})
+            tensor(prefix + suffix, {5376}, "BF16");
+        for (auto *suffix : {"attn.q_norm.weight", "attn.k_norm.weight"})
+            tensor(prefix + suffix, {128}, "BF16");
         auto check = [&](string name, int n, int k) {
             string p = prefix + name;
             tensor(p + ".weight", {n, k / 2}, "U8");
@@ -97,6 +103,46 @@ void resolve(Options &o) {
                                    : tela::engine::AudioMode::generate;
 }
 
+namespace {
+// Store tensors in name order inside each block. FP4 scale tiles and the
+// smoothed down projection come from the same kernels used at runtime.
+void prepare_layout(const File &file, const fs::path &path) {
+    require(!file.prepacked, "checkpoint is already packed");
+    vector<tela::TensorSpec> specs;
+    auto in_slot = [](const string &key) {
+        return key.starts_with("blocks.") && !key.ends_with(".weight_scale_2");
+    };
+    for (bool slot : {false, true}) {
+        for (const auto &[key, t] : file.tensors) {
+            if (in_slot(key) != slot)
+                continue;
+            const char *dtype = slot && key.ends_with(".linear.bias") ? "BF16" : t.dtype.c_str();
+            specs.push_back({string(File::layout_v1) + key, dtype, {t.shape.begin(), t.shape.end()}, t.bytes});
+        }
+    }
+    tela::SafetensorsStreamWriter out(path, specs);
+    Weights staging(file, h3dit::slot);
+    string layer;
+    for (const auto &spec : specs) {
+        auto key = spec.name.substr(File::layout_v1.size());
+        if (!in_slot(key)) {
+            auto &t = file.get(key);
+            out.write_host(t.data, t.bytes);
+            continue;
+        }
+        auto prefix = key.substr(0, key.find('.', 7) + 1);
+        if (prefix != layer) {
+            staging.reset();
+            h3dit::Layer bind(staging, prefix, nullptr, true);
+            layer = prefix;
+        }
+        require(spec.bytes % 256 == 0, "unaligned tensor " + key);
+        out.write_dev(staging.map.at(key), spec.bytes, nullptr);
+    }
+    out.finish();
+}
+} // namespace
+
 int convert_model(int argc, char **argv) {
     fs::path input, output;
     av::W4A4LoadOptions opts;
@@ -104,8 +150,9 @@ int convert_model(int argc, char **argv) {
     for (int i = 2; i < argc; ++i) {
         string key = argv[i];
         if (key == "--help") {
-            std::cout << "h3 convert --input PRUNED.safetensors -o VIDEO.safetensors [--act-scales FILE] "
-                         "[--hessians DIR] [--fold LORA ...]\n";
+            std::cout
+                << "h3 convert --input MODEL.safetensors -o VIDEO.safetensors|VIDEO.h3 [--act-scales FILE] "
+                   "[--hessians DIR] [--fold LORA ...]\n";
             return 0;
         }
         require(i + 1 < argc, "missing value for " + key);
@@ -134,27 +181,42 @@ int convert_model(int argc, char **argv) {
         fs::create_directories(output.parent_path());
     auto tmp = output;
     tmp += ".partial-" + to_string(getpid());
-    require(!fs::exists(tmp), "temporary output already exists");
+    bool pack = output.extension() == ".h3";
+    auto intermediate = tmp;
+    intermediate += ".standard";
+    require(!fs::exists(tmp) && !fs::exists(intermediate), "temporary output already exists");
     try {
         if (f.tensors.contains("blocks.0.attn.qkv_proj.smooth_scale")) {
             require(adapters.empty() && opts.hessians_dir.empty() && opts.act_scales.empty(),
                     "NVFP4 is already calibrated. Fold adapters on the BF16 or INT8 source.");
             validate(f);
-            fs::copy_file(input, tmp);
+            if (pack)
+                prepare_layout(f, tmp);
+            else {
+                require(!f.prepacked, "expected a standard video source");
+                fs::copy_file(input, tmp);
+            }
         } else {
             opts.on_calibrate = [](int done, int total, double elapsed_ms, std::string_view label) {
                 std::cerr << label << " " << done << "/" << total << " elapsed_ms=" << elapsed_ms << "\n";
             };
             const auto lines = av::linears_for(true);
             auto stack = tela::lora::open(adapters, lines.all, av::lora_policy());
-            av::export_self_contained_nvfp4(input, stack, tmp, nullptr, opts);
-            validate(File(tmp));
+            av::export_self_contained_nvfp4(input, stack, pack ? intermediate : tmp, nullptr, opts);
+            if (pack) {
+                File converted(intermediate);
+                validate(converted);
+                prepare_layout(converted, tmp);
+                fs::remove(intermediate);
+            }
         }
+        validate(File(tmp));
         fs::create_hard_link(tmp, output);
         fs::remove(tmp);
     } catch (...) {
         std::error_code ec;
         fs::remove(tmp, ec);
+        fs::remove(intermediate, ec);
         throw;
     }
     std::cout << output << " NVFP4 rank=32 bytes=" << fs::file_size(output) << "\n";

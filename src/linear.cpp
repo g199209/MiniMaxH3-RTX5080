@@ -169,16 +169,22 @@ FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out)
     alpha = w.file.scalar(p + ".weight_scale_2");
     if (dit) {
         size_t count = n * k / 16;
-        scales = w.alloc(count);
-        // Scratch follows the scales and is reused for the next H2D transfer.
-        auto raw = w.alloc(count);
-        transfer(raw, w.file.get(p + ".weight_scale", count).data, count);
-        swizzle(scales, raw, n, k);
-        w.pos -= align256(count);
+        if (w.file.prepacked) {
+            scales = w.load(p + ".weight_scale", count);
+        } else {
+            scales = w.alloc(count);
+            w.map.emplace(p + ".weight_scale", scales);
+            // Scratch follows the scales and is reused for the next H2D transfer.
+            auto raw = w.alloc(count);
+            transfer(raw, w.file.get(p + ".weight_scale", count).data, count);
+            swizzle(scales, raw, n, k);
+            w.pos -= align256(count);
+        }
         smooth = w.b(p + ".smooth_scale", k);
         up = w.b(p + ".lora_up", 32 * n);
         down = w.b(p + ".lora_down", 32 * k);
-        fold_down(down, smooth, k);
+        if (!w.file.prepacked)
+            fold_down(down, smooth, k);
     } else {
         scales = w.load(p + ".weight_scale", n * k / 16);
         if (w.file.tensors.contains(p + ".pre_quant_scale"))

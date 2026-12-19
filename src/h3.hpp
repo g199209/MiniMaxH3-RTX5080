@@ -64,6 +64,9 @@ struct File {
     size_t len = 0;
     std::map<string, Tensor> tensors;
     vector<float> sigmas;
+    // Private tensor namespace keeps offline-swizzled scales out of standard readers.
+    static constexpr std::string_view layout_v1 = "h3.sm120.v1.";
+    bool prepacked = false;
     explicit File(const fs::path &);
     ~File();
     File(const File &) = delete;
@@ -87,6 +90,7 @@ struct Weights {
         require(pos <= mem.bytes, "weight slot exceeded");
         return mem.at<void>(off);
     }
+    const char *stage_block(const string &prefix, bool upload);
     void *load(const string &, size_t bytes);
     B *b(const string &, size_t count);
 };

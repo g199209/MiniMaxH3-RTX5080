@@ -87,18 +87,22 @@ File::File(const fs::path &p) {
         memcpy(&header, base, 8);
         require(header <= len - 8 && header < 64 * MiB, "bad safetensors header");
         auto j = json::parse(base + 8, base + 8 + header);
+        prepacked = j.contains(string(layout_v1) + "adaln_t_table");
         for (auto &[name, t] : j.items()) {
             if (name == "__metadata__") {
-                if (t.contains("config"))
-                    sigmas = json::parse(t.at("config").get<string>())
-                                 .at("transformer")
-                                 .at("pdd_sigmas")
-                                 .get<vector<float>>();
+                if (t.contains("config") && t["config"].is_string()) {
+                    auto cfg = json::parse(t.at("config").get<string>(), nullptr, false);
+                    if (cfg.contains("transformer") && cfg.at("transformer").contains("pdd_sigmas"))
+                        sigmas = cfg.at("transformer").at("pdd_sigmas").get<vector<float>>();
+                }
+                if (t.value("format", string{}) == "nvfp4")
+                    require(t.value("hadamard", string{"none"}) == "none", "unsupported NVFP4 Hadamard layout");
                 continue;
             }
             auto off = t.at("data_offsets").get<std::array<size_t, 2>>();
             require(off[0] <= off[1] && off[1] <= len - header - 8, "bad offset " + name);
-            constexpr std::string_view prefix = "model.diffusion_model.";
+            const std::string_view prefix = prepacked ? layout_v1 : "model.diffusion_model.";
+            require(!prepacked || name.starts_with(prefix), "mixed SM120 weight layouts");
             string key = name.starts_with(prefix) ? name.substr(prefix.size()) : name;
             tensors.emplace(key,
                             Tensor{base + 8 + header + off[0], off[1] - off[0], t.at("dtype"), t.at("shape")});
@@ -124,6 +128,25 @@ float File::scalar(const string &key) const {
     memcpy(&x, get(key, 4).data, 4);
     return x;
 }
+const char *Weights::stage_block(const string &prefix, bool upload) {
+    const char *start = nullptr;
+    for (auto it = file.tensors.lower_bound(prefix); it != file.tensors.end() && it->first.starts_with(prefix);
+         ++it) {
+        auto &[key, t] = *it;
+        if (key.ends_with(".weight_scale_2"))
+            continue;
+        if (!start)
+            start = t.data;
+        require(t.data - start == ptrdiff_t(pos) && align256(t.bytes) == t.bytes,
+                "unexpected packed tensor order: " + key);
+        map[key] = alloc(t.bytes);
+    }
+    require(start && pos, "empty packed block");
+    if (upload)
+        transfer(mem.ptr, start, pos);
+    return start;
+}
+
 void *Weights::load(const string &key, size_t n) {
     if (auto i = map.find(key); i != map.end())
         return i->second;

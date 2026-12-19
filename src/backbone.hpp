@@ -169,7 +169,12 @@ struct LayerStore {
             bool swap = before != after;
             auto &w = swap ? slots.back() : slots[resident++];
             w.reset();
-            layers.emplace_back(w, "blocks." + to_string(i) + ".", adapter, video);
+            string prefix = "blocks." + to_string(i) + ".";
+            // Packed, offloaded layers can go directly from mmap into the DMA pool.
+            const char *raw = nullptr;
+            if (f.prepacked)
+                raw = w.stage_block(prefix, !swap || adapter);
+            layers.emplace_back(w, prefix, adapter, video);
             mapping.push_back(swap ? before : -1);
             if (swap) {
                 if (!host) {
@@ -177,7 +182,11 @@ struct LayerStore {
                     gpu(cudaMallocHost(&host, packed * streamed));
                 }
                 require(w.pos == packed, "nonuniform block sizes");
-                gpu(cudaMemcpy((char *)host + before * packed, w.mem.ptr, packed, cudaMemcpyDeviceToHost));
+                auto *destination = static_cast<char *>(host) + before * packed;
+                if (raw && !adapter)
+                    std::memcpy(destination, raw, packed);
+                else
+                    gpu(cudaMemcpy(destination, w.mem.ptr, packed, cudaMemcpyDeviceToHost));
             }
         }
     }
