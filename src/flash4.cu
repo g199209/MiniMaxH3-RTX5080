@@ -104,9 +104,10 @@ __global__ void __launch_bounds__(128, 4)
     float m0 = -1e30f, m1 = m0, l0 = 0, l1 = 0;
 #pragma unroll 1
     for (int t = 0; t < tiles; t++) {
-        wait_tile(bar[t % 2], (t / 2) & 1);
-        // The other slot may still be in use by a slower warp.
+        // Release the previous slot before waiting on this one. Each warp
+        // can use the current tile as soon as its own wait returns.
         __syncthreads();
+        wait_tile(bar[t % 2], (t / 2) & 1);
         if (t + 1 < tiles)
             fetch(smem[(t + 1) % 2], base + t + 1, bar[(t + 1) % 2]);
         const KV &tile = smem[t % 2];
@@ -134,9 +135,9 @@ __global__ void __launch_bounds__(128, 4)
 #pragma unroll
         for (int j = 0; j < 2; j++) {
             int b = j * 4;
-            float x0 = -1e30f, x1 = x0;
+            float x0 = fmaxf(a[b].a, a[b].b), x1 = fmaxf(a[b].c, a[b].d);
 #pragma unroll
-            for (int i = 0; i < 4; i++) {
+            for (int i = 1; i < 4; i++) {
                 x0 = fmaxf(x0, fmaxf(a[b + i].a, a[b + i].b));
                 x1 = fmaxf(x1, fmaxf(a[b + i].c, a[b + i].d));
             }
@@ -188,19 +189,20 @@ __global__ void __launch_bounds__(128, 4)
         // supply the first query row and odd lanes the row eight below it.
         U selector = (lane & 2 ? 0x2604u : 0x6240u) + (lane & 1) * 0x1111u;
         ps = __byte_perm(ps, __shfl_xor_sync(0xffffffff, ps, 2), selector);
-        // Multiply the packed probabilities by ones (E2M1 code 2,
-        // scale 0x38). Normalizing by this same quantized mass avoids
-        // darkening and removes a separate cross-lane sum.
-        F mass = {l0, 0, l1, 0};
-        mma4(mass, p, {0x22222222u, 0x22222222u}, ps, 0x38383838u);
-        l0 = mass.a;
-        l1 = mass.c;
 #pragma unroll
         for (int j = 0; j < 8; j++) {
             uint4 v = tile.v[j][lane];
             mma4(o[2 * j], p, {v.x, v.y}, ps, tile.vs[j][lane / 4].x);
             mma4(o[2 * j + 1], p, {v.z, v.w}, ps, tile.vs[j][lane / 4].y);
         }
+        // Issue PV first so its shared loads need not wait on the independent
+        // mass calculation. Multiply probabilities by ones (E2M1 code 2,
+        // scale 0x38). Normalizing by this same quantized mass avoids
+        // darkening and removes a separate cross-lane sum.
+        F mass = {l0, 0, l1, 0};
+        mma4(mass, p, {0x22222222u, 0x22222222u}, ps, 0x38383838u);
+        l0 = mass.a;
+        l1 = mass.c;
     }
     float i0 = 1.f / l0, i1 = 1.f / l1;
 #pragma unroll

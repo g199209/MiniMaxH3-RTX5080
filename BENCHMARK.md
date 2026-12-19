@@ -2,6 +2,35 @@
 
 ## Video inference
 
+### Dense attention scheduling and the 85% target
+
+The follow-up to `930ab5f` kept dense FP4 attention and the original softmax. The block now finishes using its previous shared slot before each warp waits for the next TMA tile. The reduction starts from the first pair of scores and the kernel issues PV before accumulating the matching probability mass. These operations preserve the order of additions within each accumulator.
+
+Nsight Compute measured the main `flash4` kernel using FP8 QKV captured after RoPE on the first step of the seed 2026 fox clip. Each input has 39,932 rows, 56 heads and 128 channels per head. Layer numbering starts at one. Each row compares the same captured input. All three BF16 output buffers matched byte for byte.
+
+| Layer | Tensor pipeline before | After | SM cycles before (M) | After (M) |
+|---|---:|---:|---:|---:|
+| 4 | 70.59% | 72.02% | 194.15 | 190.31 |
+| 24 | 71.17% | 72.53% | 192.58 | 188.97 |
+| 46 | 71.54% | 72.92% | 191.58 | 187.96 |
+
+On the complete seed 2026 Flex render, attention went from 23.65 to 23.31 s and denoising from 41.70 to 41.47 s. Wall time went from 56.28 to 58.48 s, so the small kernel improvement did not produce an end-to-end win on that run. Both the full-size and preview MP4s matched their respective baselines byte for byte. Compute Sanitizer passed memcheck, racecheck and synccheck on the 513-row test.
+
+At layer 24 the optimized kernel spent 24.75% of active warp cycles waiting on fixed-latency dependencies, 24.67% on math pipeline throttling, 9.44% at barriers and 0.71% on long scoreboard stalls. These are per-warp counters. The metric for the utilization target is `sm__pipe_tensor_cycles_active.avg.pct_of_peak_sustained_elapsed`.
+
+With the same tensor work, 85% would require about 161 M elapsed cycles, down from 189 M. Replacing softmax and probability scaling with direct FP4 conversion on the same input took 155 M cycles and reached 88.24%, but yielded invalid attention. Overlapping QK with the previous tile's PV lowered barrier stalls but raised math pipeline contention. Several split-warp schedules spilled registers and were slower.
+
+#### Sparse attention quality experiment
+
+For the same seed 2026 shot, an experimental mask retained all conditioning and local video keys, sampling one in four distant video keys on just the middle two steps. The comparison used 1344×768, 120 frames, stereo audio and four Flex steps on both sides. Each time is one process. The [quality protocol](VIDEO.md#comparing-performance-and-quality) evaluates the resulting MP4s.
+
+| Attention | GPU attention (s) | DiT (s) | Wall (s) | DINO reference | DINO consistency | Flow (px/frame) | Sobel RMS |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Dense | 15.80 | 27.87 | 42.67 | 0.8567 | 0.9783 | 2.40 | 7.68 |
+| Sparse middle steps | 11.08 | 23.11 | 39.53 | 0.8579 | 0.9730 | 2.48 | 7.17 |
+
+The sparse clip lost edge detail. Sampling one in eight distant video keys on all six steps took 39.87 s but introduced visible noise and reduced reference similarity to 0.7480. These experiments were excluded from the CLI. Flex remains dense with six steps by default. Use `--steps 4` to compare the shorter dense schedule.
+
 ### SM120 dense attention
 
 The RTX 5080 tests used the same [fox prompt](tests/prompts/video-fox.txt) and reference as the Sulphur-3 runs below. Each process generated five seconds of video with stereo audio at 24 FPS. The baseline was `fd4b1e8`. Seed 2026 ran baseline first, seed 2027 ran the new build first. All times are in seconds. CUDA events bracket the complete attention stage including FP8 to NVFP4 packing. DiT includes attention. Wall also includes loading, conditioning, decoding, output and teardown.
