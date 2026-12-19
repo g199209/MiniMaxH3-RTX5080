@@ -1,6 +1,7 @@
 #include "h3.hpp"
 #include "prefetch.hpp"
 #include <nvml.h>
+#include <optional>
 
 namespace {
 constexpr int D = 5376, F = 14336, A = 7168, blocks = 50;
@@ -214,7 +215,10 @@ Buffer positions(const File &f, int nt, const vector<Image> &images, int h, int 
     return upload(table);
 }
 } // namespace
-vector<vector<float>> generate(const Options &o, const Conditioning &cond, const vector<Image> &images) {
+// When the VAE cannot coexist with a resident DiT, return the pending
+// latents for decoding after all block and workspace allocations retire.
+static vector<vector<float>> denoise(const Options &o, const Conditioning &cond, const vector<Image> &images,
+                                     const File &vae, const ImageSink &emit, double &decode_ms) {
     Timer timer;
     File f(o.models / "minimax-h3-image-nvfp4.safetensors");
     require(f.sigmas.size() == 7 && f.sigmas.front() == 1 && f.sigmas.back() == 0 &&
@@ -272,7 +276,8 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
             free = std::min<size_t>(free, mem.free);
         nvmlShutdown();
     }
-    int capacity = std::min(50, int((double(free) - 512 * MiB) / slot));
+    constexpr size_t margin = 512 * MiB;
+    int capacity = std::min(blocks, int((double(free) - margin) / slot));
     require(capacity > 0, "insufficient VRAM");
     int resident = capacity == 50 ? 50 : capacity - 1;
     std::cerr << "rows=" << n << " resident=" << resident << "/50 free_before_blocks_mib=" << free / MiB
@@ -282,7 +287,15 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
         fp4blocks += use_fp4(o.attention, n, i);
     std::cerr << "attention_fp4_blocks=" << fp4blocks << " attention_fp8_blocks=" << blocks - fp4blocks << "\n";
     LayerStore store(f, capacity, o.attention, prefetch);
+    // Decode between seeds only when all blocks can stay resident.
+    const bool early =
+        o.count > 1 && free >= blocks * slot + margin + decode_extra_bytes(o.width, o.height, work.large.bytes);
+    std::cerr << "decode_schedule=" << (early ? "per_seed" : "after_dit") << "\n";
+    std::optional<Weights> decoder;
+    if (early)
+        decoder.emplace(vae, decoder_weights);
     timer.log("dit_load");
+    auto prefetch_decoder = std::async(std::launch::async, [&vae] { vae.warm("decoder."); });
     Profile prof{o.profile};
     vector<vector<float>> results;
     for (int image = 0; image < o.count; image++) {
@@ -316,7 +329,29 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
         }
         timer.log("denoise");
         prof.report();
-        results.push_back(std::move(z));
+        if (decoder) {
+            Timer decode_timer;
+            emit(image, decode(*decoder, z, o.width, o.height, &work.large));
+            timer.log("decode");
+            decode_ms += decode_timer.ms();
+        } else
+            results.push_back(std::move(z));
     }
     return results;
+}
+
+void generate(const Options &o, const Conditioning &cond, const vector<Image> &images, const File &vae,
+              const ImageSink &emit) {
+    Timer total;
+    double decode_ms = 0;
+    auto pending = denoise(o, cond, images, vae, emit, decode_ms);
+    std::cerr << "dit_total_ms=" << total.ms() - decode_ms << "\n";
+    if (pending.empty())
+        return;
+    Timer timer;
+    Weights decoder(vae, decoder_weights);
+    for (int i = 0; i < o.count; i++) {
+        emit(i, decode(decoder, pending[i], o.width, o.height));
+        timer.log("decode");
+    }
 }

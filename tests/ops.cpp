@@ -271,6 +271,10 @@ void test_tiles() {
 }
 } // namespace
 int main() {
+    require(Options{}.count == 4, "default generation count");
+    auto own = decode_extra_bytes(3840, 2176, 0);
+    auto shared = decode_extra_bytes(3840, 2176, 448 * MiB);
+    require(own > shared + 390 * MiB && shared > decoder_weights, "UHD decode workspace budget");
     test_noise();
     static_assert(!use_fp4(AttentionMode::Auto, 2048, 20));
     static_assert(use_fp4(AttentionMode::Auto, 8239, 3));

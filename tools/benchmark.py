@@ -55,19 +55,26 @@ def benchmark(args, count, sample):
             cmd.extend(["--ref", ref])
         log = path / "run.log"
         start_mem = peak = sample()
-        with log.open("w") as f:
+        first_png = None
+        with log.open("w") as f, log.open("rb") as progress:
             start = time.perf_counter()
             with subprocess.Popen(cmd, stderr=f, stdout=f) as proc:
                 try:
                     while proc.poll() is None:
                         if time.perf_counter() - start > args.timeout:
                             raise TimeoutError(f"count={count}")
+                        if first_png is None:
+                            # The CLI flushes a line after libpng closes each file.
+                            if b".png seed=" in progress.read():
+                                first_png = time.perf_counter() - start
                         peak = max(peak, sample())
                         time.sleep(0.05)
                 finally:
                     if proc.poll() is None:
                         proc.kill()
             elapsed = time.perf_counter() - start
+        if first_png is None:
+            first_png = elapsed
         text = log.read_text()
         if proc.returncode:
             raise RuntimeError(text)
@@ -82,7 +89,7 @@ def benchmark(args, count, sample):
         steps = [float(x) for x in re.findall(r"^denoise_ms=([\d.]+)", text, re.M)]
         resident = re.search(r"resident=(\d+)/", text)[1]
         print(f"{count},{elapsed:.3f},{elapsed/count:.3f},{count*60/elapsed:.2f},"
-              f"{sum(steps)/count:.1f},{start_mem},{peak},{resident}", flush=True)
+              f"{sum(steps)/count:.1f},{start_mem},{peak},{resident},{first_png:.3f}", flush=True)
 
 
 if __name__ == "__main__":
@@ -97,9 +104,9 @@ if __name__ == "__main__":
     parser.add_argument("--prompt", default=PROMPT)
     parser.add_argument("--ref", action="append", default=[])
     parser.add_argument("--timeout", type=float, default=240)
-    parser.add_argument("counts", type=int, nargs="*", default=[1, 2, 4, 8, 16, 32, 64])
+    parser.add_argument("counts", type=int, nargs="*", default=[4])
     options = parser.parse_args()
     get_mem = vram()
-    print("count,wall_s,s_per_image,images_per_min,denoise_ms_per_image,start_mib,peak_mib,resident", flush=True)
+    print("count,wall_s,s_per_image,images_per_min,denoise_ms_per_image,start_mib,peak_mib,resident,first_png_s", flush=True)
     for value in options.counts:
         benchmark(options, value, get_mem)

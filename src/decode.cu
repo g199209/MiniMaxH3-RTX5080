@@ -1,7 +1,7 @@
 #include "h3.hpp"
 #include "latent.hpp"
 namespace {
-constexpr int d = 1024, seq = 261;
+constexpr int d = 1024, seq = 261, max_tiles = 60;
 void forward(Weights &w, B *x, B *a, B *b, float2 *r, int batch) {
     int n = batch * seq;
     for (int layer = 0; layer < 24; layer++) {
@@ -45,25 +45,38 @@ __global__ void blend(float4 *canvas, const B *pixels, const Tile *origins, int 
                                                wt * float(pixels[index + 512]), wt));
 }
 __device__ unsigned char to_rgb(float v) { return (unsigned char)(fminf(1.f, fmaxf(0.f, v)) * 255.f + .5f); }
-__global__ void finish(uchar3 *rgb, const float4 *canvas, int n, int *bad,float3 scale,float3 mean) {
+__global__ void finish(uchar3 *rgb, const float4 *canvas, int n, int *bad, float3 scale, float3 mean) {
     int i = blockIdx.x * 256 + threadIdx.x;
     if (i < n) {
         auto p = canvas[i];
         if (!isfinite(p.x + p.y + p.z) || p.w <= 0)
             atomicExch(bad, 1);
-        rgb[i] =
-            make_uchar3(to_rgb(p.x / p.w * scale.x + mean.x), to_rgb(p.y / p.w * scale.y + mean.y),
-                        to_rgb(p.z / p.w * scale.z + mean.z));
+        rgb[i] = make_uchar3(to_rgb(p.x / p.w * scale.x + mean.x), to_rgb(p.y / p.w * scale.y + mean.y),
+                             to_rgb(p.z / p.w * scale.z + mean.z));
     }
 }
 
+size_t intermediate_bytes(int rows) { return size_t(rows) * (d + 8192 + 4096) * sizeof(B); }
 } // namespace
-Image decode(Weights &weights, const vector<float> &z, int W, int H) {
+
+size_t decode_extra_bytes(int W, int H, size_t reusable) {
+    int rows = seq * std::min(max_tiles, int(tiles(W / 16, H / 16).size()));
+    size_t bytes = intermediate_bytes(rows);
+    // RGB, float4 accumulation, latent, tile metadata and cuDNN headroom.
+    return decoder_weights + size_t(W) * H * 20 + 64 * MiB + (bytes > reusable ? bytes : 0);
+}
+Image decode(Weights &weights, const vector<float> &z, int W, int H, const Buffer *reuse) {
     int w = W / 16, h = H / 16;
     auto ts = tiles(w, h);
-    int batch = std::min(60, int(ts.size())), rows = batch * seq;
+    int batch = std::min(max_tiles, int(ts.size())), rows = batch * seq;
 
-    Buffer x(rows * d * 2), a(rows * 8192 * 2), b(rows * 4096 * 2);
+    // The DiT MLP workspace is idle between seeds. Its contents are
+    // overwritten by the next projection, so no save/restore is needed.
+    size_t bytes = intermediate_bytes(rows);
+    Buffer separate(reuse && reuse->bytes >= bytes ? 0 : bytes);
+    B *x = separate.ptr ? separate.at() : reuse->at();
+    B *a = x + rows * d;
+    B *b = a + rows * 8192;
     vector<float2> rope(rows * 16);
     for (int i = 0; i < rows; i++) {
         int p = i % seq;
@@ -84,14 +97,16 @@ Image decode(Weights &weights, const vector<float> &z, int W, int H) {
         int count = std::min(batch, int(ts.size()) - from), n = count * seq;
         gpu(cudaMemsetAsync(patches.ptr, 0, patches.bytes));
         gather<<<count * 256, 24>>>(patches.at(), raw.at<float>(), origins.at<Tile>() + from, w, stats);
-        linear(weights, "post_quant_conv", a.at(), patches.at(), n, 24, 24, true);
-        linear(weights, "decoder.x_embedder", x.at(), a.at(), n, d, 24, true);
+        linear(weights, "post_quant_conv", a, patches.at(), n, 24, 24, true);
+        linear(weights, "decoder.x_embedder", x, a, n, d, 24, true);
         auto *reg = weights.b("decoder.register_tokens", 4 * d);
-        suffix<<<dim3(count, 20), 256>>>(x.at(), reg);
-        forward(weights, x.at(), a.at(), b.at(), r.at<float2>(), count);
-        blend<<<dim3(256, count), 256>>>(canvas.at<float4>(), b.at(), origins.at<Tile>() + from, W);
+        suffix<<<dim3(count, 20), 256>>>(x, reg);
+        forward(weights, x, a, b, r.at<float2>(), count);
+        blend<<<dim3(256, count), 256>>>(canvas.at<float4>(), b, origins.at<Tile>() + from, W);
     }
-    finish<<<(W * H + 255) / 256, 256>>>(pixels.at<uchar3>(), canvas.at<float4>(), W * H, bad.at<int>(),{stdRGB[0],stdRGB[1],stdRGB[2]},{meanRGB[0],meanRGB[1],meanRGB[2]});
+    finish<<<(W * H + 255) / 256, 256>>>(pixels.at<uchar3>(), canvas.at<float4>(), W * H, bad.at<int>(),
+                                         {stdRGB[0], stdRGB[1], stdRGB[2]},
+                                         {meanRGB[0], meanRGB[1], meanRGB[2]});
     gpu(cudaGetLastError());
     require(download(bad.at<int>(), 1).front() == 0, "invalid VAE output");
     return {W, H, download(pixels.at<unsigned char>(), W * H * 3)};

@@ -7,6 +7,7 @@
 #include <cuda_bf16.h>
 #include <cuda_runtime.h>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <memory>
@@ -156,8 +157,11 @@ struct Conditioning {
 };
 vector<B> encode_text(const Options &, const Prompt &, const vector<Image> &);
 vector<B> encode_image(const File &, const Image &);
-vector<vector<float>> generate(const Options &, const Conditioning &, const vector<Image> &);
-Image decode(Weights &, const vector<float> &, int w, int h);
+using ImageSink = std::function<void(int, Image)>;
+void generate(const Options &, const Conditioning &, const vector<Image> &, const File &vae, const ImageSink &);
+constexpr size_t decoder_weights = 780 * MiB;
+size_t decode_extra_bytes(int w, int h, size_t reusable);
+Image decode(Weights &, const vector<float> &, int w, int h, const Buffer *reuse = nullptr);
 template <class T> Buffer upload(const vector<T> &v) {
     Buffer b(v.size() * sizeof(T));
     gpu(cudaMemcpy(b.ptr, v.data(), b.bytes, cudaMemcpyHostToDevice));

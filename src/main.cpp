@@ -128,22 +128,20 @@ int main(int argc, char **argv) try {
     for (auto &i : images)
         cond.refs.push_back(encode_image(vae, i));
     stage.log("reference");
-    auto latents = generate(o, cond, images);
-    stage.log("dit_total");
-    Weights decoder(vae, 780 * MiB);
     std::future<void> writer;
-    for (int i = 0; i < o.count; i++) {
-        auto img = decode(decoder, latents[i], o.width, o.height);
-        stage.log("decode");
+    generate(o, cond, images, vae, [&](int i, Image img) {
         if (writer.valid())
             writer.get();
-        writer = std::async(std::launch::async, [img = std::move(img), &paths, &o, i] {
+        writer = std::async(std::launch::async, [&, img = std::move(img), i] {
             save(img, paths[i], o.crop_y);
+            if (i == 0)
+                std::cerr << "first_png_ms=" << wall.ms() << "\n";
             std::cout << paths[i].string() << " seed=" << o.seed + i << std::endl;
         });
-    }
+    });
+    Timer tail;
     writer.get();
-    stage.log("write_tail");
+    tail.log("write_tail");
     std::cerr << "total_ms=" << wall.ms() << " ms_per_image=" << wall.ms() / o.count << "\n";
     return 0;
 } catch (const std::exception &e) {
