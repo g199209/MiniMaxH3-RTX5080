@@ -106,6 +106,79 @@ struct Layer {
         prof.mark("residual");
     }
 };
+// Store evenly spaced layers in host memory. A single device slot is
+// overwritten only after its previous consumer has finished on stream 0.
+struct LayerStore {
+    vector<Weights> slots;
+    vector<Layer> layers;
+    vector<int> mapping;
+    cudaStream_t dma{};
+    cudaEvent_t consumed{}, available{};
+    void *host = nullptr;
+    size_t packed = 0;
+    int streamed = 0;
+    LayerStore(const File &f, int capacity) {
+        slots.reserve(capacity);
+        for (int i = 0; i < capacity; i++)
+            slots.emplace_back(f, slot);
+        streamed = capacity == blocks ? 0 : blocks - capacity + 1;
+        require(streamed <= 16, "not enough available VRAM for the layer transfer pool");
+        if (streamed) {
+            gpu(cudaStreamCreateWithFlags(&dma, cudaStreamNonBlocking));
+            gpu(cudaEventCreateWithFlags(&available, cudaEventDisableTiming));
+            gpu(cudaEventCreateWithFlags(&consumed, cudaEventDisableTiming));
+        }
+        int resident = 0;
+        for (int i = 0; i < blocks; i++) {
+            int before = i * streamed / blocks, after = (i + 1) * streamed / blocks;
+            bool swap = before != after;
+            auto &w = swap ? slots.back() : slots[resident++];
+            w.reset();
+            layers.emplace_back(w, "blocks." + to_string(i) + ".");
+            mapping.push_back(swap ? before : -1);
+            if (swap) {
+                if (!host) {
+                    packed = w.pos;
+                    gpu(cudaMallocHost(&host, packed * streamed));
+                }
+                require(w.pos == packed, "nonuniform block sizes");
+                gpu(cudaMemcpy((char *)host + before * packed, w.mem.ptr, packed, cudaMemcpyDeviceToHost));
+            }
+        }
+    }
+    void start(int index) {
+        if (index >= streamed)
+            return;
+        gpu(cudaEventRecord(consumed));
+        gpu(cudaStreamWaitEvent(dma, consumed));
+        gpu(cudaMemcpyAsync(slots.back().mem.ptr, (char *)host + index * packed, packed, cudaMemcpyHostToDevice,
+                            dma));
+        gpu(cudaEventRecord(available, dma));
+    }
+    void forward(Work &w, int rows, int *tags, float *curve, float2 *rope, Profile &prof, int step) {
+        start(0);
+        for (int i = 0; i < blocks; i++) {
+            int index = mapping[i];
+            if (index >= 0) {
+                gpu(cudaStreamWaitEvent(nullptr, available));
+                prof.mark("stream_wait");
+            }
+            layers[i].run(w, rows, tags, curve, rope, prof, step);
+            if (index >= 0)
+                start(index + 1);
+        }
+    }
+    ~LayerStore() {
+        if (streamed) {
+            cudaStreamSynchronize(dma);
+            cudaFreeHost(host);
+            cudaEventDestroy(available);
+            cudaEventDestroy(consumed);
+            cudaStreamDestroy(dma);
+        }
+    }
+};
+
 vector<float> curves(const File &f) {
     vector<float> data(1025 * 8);
     memcpy(data.data(), f.get("adaln_t_table", data.size() * 4).data, data.size() * 4);
@@ -204,13 +277,7 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     int resident = capacity == 50 ? 50 : capacity - 1;
     std::cerr << "rows=" << n << " resident=" << resident << "/50 free_before_blocks_mib=" << free / MiB
               << "\n";
-    vector<Weights> slots;
-    slots.reserve(capacity);
-    vector<Layer> layers;
-    for (int i = 0; i < capacity; i++)
-        slots.emplace_back(f, slot);
-    for (int i = 0; i < resident; i++)
-        layers.emplace_back(slots[i], "blocks." + to_string(i) + ".");
+    LayerStore store(f, capacity);
     timer.log("dit_load");
     Profile prof{o.profile};
     vector<vector<float>> results;
@@ -232,17 +299,7 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
             bias(output, pb, out, D);
             float *cur = curve.at<float>() + step * 8;
             prof.mark("setup");
-            for (int i = 0; i < blocks; i++) {
-                if (i < resident)
-                    layers[i].run(work, n, tag.at<int>(), cur, r.at<float2>(), prof, step);
-                else {
-                    auto &w = slots.back();
-                    w.reset();
-                    Layer layer(w, "blocks." + to_string(i) + ".");
-                    prof.mark("stream");
-                    layer.run(work, n, tag.at<int>(), cur, r.at<float2>(), prof, step);
-                }
-            }
+            store.forward(work, n, tag.at<int>(), cur, r.at<float2>(), prof, step);
             project_ada(work.ada.at<float>(), fw, fb, cur, 1, step);
             norm(work.a, output, fn, out, D, 1e-5, {work.ada.at<float>(), zeros.at<int>()});
             gemm(work.b, work.a, finalW + step * 96 * D, out, 96, D);

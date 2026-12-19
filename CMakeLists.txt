@@ -15,6 +15,7 @@ FetchContent_Declare(frontend
  URL_HASH SHA256=532724b8dad2c7a494ab30b41430b2ad4696ffb45e3785941d5dbf060468717d
  SOURCE_SUBDIR headers_only)
 FetchContent_MakeAvailable(frontend)
+set(CMAKE_BUILD_RPATH "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE};${CUDAToolkit_LIBRARY_DIR}")
 add_library(h3core STATIC src/attention.cpp src/ops.cu src/weights.cpp)
 target_include_directories(h3core SYSTEM PRIVATE ${frontend_SOURCE_DIR}/include)
 target_include_directories(h3core PUBLIC src)
