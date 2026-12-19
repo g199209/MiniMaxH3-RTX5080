@@ -1,6 +1,42 @@
 # RTX 5080 measurements
 
-## Four-image UHD default
+## Native 5472×3072 and quality comparisons
+
+All times include a fresh CLI process, loading, decoding, PNG output and teardown unless labeled as a stage. The benchmark checked image sizes and uniqueness and polled NVML every 50 ms. The four-image runs use consecutive seeds 2026–2029. The large canvas uses the short canal prompt.
+
+| Mode | Images | Wall (s) | First PNG (s) | Mean denoise (s) | Peak VRAM (MiB) | Resident blocks |
+|---|---:|---:|---:|---:|---:|---:|
+| Before refinement | 1 | 22.20 | 22.00 | 13.68 | 15,364 | 50 |
+| `--fast` | 1 | 22.61 | 22.51 | 14.74 | 14,735 | 50 |
+| Default | 1 | 24.50 | 24.10 | 14.74 | 15,316 | 48 |
+| Default, repeat | 1 | 30.46 | 30.18 | 14.90 | 15,560 | 50 |
+| Refined, decode after DiT | 4 | 80.16 | 76.34 | 14.76 | 15,329 | 50 |
+| Default, per-seed decode under load | 4 | 85.35 | 37.68 | 14.78 | 15,419 | 47 |
+| Default, per-seed decode | 4 | 71.40 | 22.91 | 14.80 | 15,312 | 46 |
+
+The default schedule reserved room for the VAE and streamed three or four DiT blocks through one shared slot. The four PNGs matched the deferred run in both tests. On the busier host, text encoding and DiT loading took 17.53 s combined, compared with 5.27 s when the load subsided. Denoising stayed close to 14.8 s per image. The `--fast` repeat matched the original single-pass output. Its QKV stage took 2.95 s versus 2.17 s on the first refined run, so stage timings varied across invocations.
+
+```sh
+python3 tools/benchmark.py --size 5472x3072 --seed 2026 --profile \
+  --prompt "$(cat tests/prompts/original.txt)" --keep outputs/native 1 4
+```
+
+### Fixed scenes
+
+The comparison uses the same prompt as the official revised text. Both local modes use seed 2026 and auto attention. Times below cover denoising only. The baseline is the single-pass NVFP4 path before refinement. The last step now projects the quantization error with the same weight matrix, accumulating into the BF16 output. A 1.15 multiplier on that last update was selected visually for lower grain on skin and water. It changes the integration step, so `--fast` disables both adjustments. No extra full diffusion step or RGB filter is used.
+
+| Scene | Size | Baseline (s) | Refined (s) |
+|---|---|---:|---:|
+| Canal, detailed | 3840×2176 | 5.58 | 6.16 |
+| Portrait | 2176×3840 | 5.51 | 6.11 |
+| Still life | 3840×2176 | 5.51 | 6.05 |
+| Mountain lake | 3840×2176 | 5.55 | 6.11 |
+
+On these samples the new mode reduced speckling on smooth surfaces and cleaned up edges on the canal steps. Fine rails, spokes and distant window grids are still less coherent than in the official sample. The API used independent noise, so the [comparison viewer](README.md#compare-image-quality) allows independent crops on the official side.
+
+The 3840×2160 four-image run with the detailed prompt took 47.57 s under host load. Text encoding and DiT loading took 17.04 s combined. Mean denoising was 6.07 s. The repeat took 43.89 s with the first PNG ready at 24.10 s and mean denoising of 6.04 s. The older measurements below used different prompts and cache conditions. Pass `--fast` to reproduce their precision settings.
+
+## Earlier four-image UHD benchmark
 
 For four 3840×2160 text-to-image PNGs in one process, the first file was ready in **11.15 s** on average and all four took **29.20 s**. The CLI now defaults to four images. Specify the UHD size explicitly.
 
@@ -19,7 +55,7 @@ The remaining four-image budget includes 21.39 s of denoising (7.21 s attention,
 
 A separate all-FP4 run took 20.29 s of denoising, about 1.1 s less than auto across four images. Wall time reached 31.21 s because text encoding and model loading took longer in this run. Auto remains the default.
 
-To reproduce the default workload, use the fox command below with `--attention auto`, a fresh output directory and count 4. The benchmark defaults to count 4 when no positional counts are supplied.
+To reproduce the earlier workload, use the fox command below with `--fast --attention auto`, a fresh output directory and count 4. The benchmark defaults to count 4 when no positional counts are supplied.
 
 ## Earlier eight-image UHD attention benchmark on SM120
 
