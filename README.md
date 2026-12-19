@@ -43,6 +43,17 @@ build/test_encoder
 
 ## Generate
 
+For a batch of eight UHD images on the RTX 5080, run the following command from the project root.
+
+```sh
+build/h3 generate --size 3840x2160 --count 8 --seed 42 \
+  --prompt "A portrait of a red fox in snow, winter sunlight, pine forest" -o uhd/
+```
+
+UHD uses the 3840×2176 diffusion grid. PNG export crops eight pixels from the top and bottom to keep the native pixel scale. Use `--size 3840x2176` for the full canvas.
+
+### More examples
+
 ```sh
 build/h3 generate --prompt "A red fox standing in snow under pine trees" \
   --size 1920x1088 --seed 42 -o fox.png
@@ -54,9 +65,10 @@ build/h3 generate --prompt "The fox from Picture 1 sitting on the boat from Pict
   --ref fox.png --ref boat.jpg --seed 44 -o at-sea.png
 ```
 
-- `--size` defaults to 1920x1088. Both dimensions must be multiples of 32 and at least 256. The pixel limit is 16 Mi pixels. Available VRAM and sequence length also constrain larger jobs.
+- `--size` defaults to 1920x1088. Except for UHD, both dimensions must be multiples of 32 and at least 256. The pixel limit is 16 Mi pixels. Available VRAM and sequence length also constrain larger jobs.
 - Repeat `--ref` for PNG or JPEG inputs, in prompt order. Each reference is resized on a 32-pixel grid with a target short edge of 1024 and a maximum long edge of 2048.
 - `--count` defaults to one. For multiple images use an output directory. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
+- `--rng mt19937` keeps the original generator. Use `--rng philox` for channel-major Philox4x32-10 noise when checking an image against Tela.
 - `--profile` reports per-step latent RMS and CUDA event totals for the DiT. Standard runs report stage timings on stderr and output paths with seeds on stdout.
 
 The CLI computes conditioning once per invocation. It keeps the DiT in VRAM across seeds, retains the final latents in host memory, then loads the VAE decoder once and overlaps PNG writing with the next decode. Each 1920x1088 latent costs about 765 KiB. With larger counts the first PNG appears after all denoising finishes. See [performance measurements](BENCHMARK.md) for the latency and throughput tradeoff.
@@ -64,7 +76,7 @@ The CLI computes conditioning once per invocation. It keeps the DiT in VRAM acro
 ## Implementation
 
 - A bounded ring of pinned buffers stages weight transfers. Qwen streams 50 layers, expanding Comfy NVFP4 into BF16 for each projection. Reference images feed both the vision transformer and the causal VAE encoder.
-- The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse QK RMSNorm, RoPE and FP8 packing, and fuse SwiGLU with NVFP4 quantization. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
+- The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse adaptive RMSNorm and NVFP4 packing. The rank-32 up projections run inside the QKV, SwiGLU and residual kernels using BF16 Tensor Core instructions. VAE patch assembly and overlap blending run on the GPU. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
 - The VRAM planner checks CUDA and NVML before allocating the DiT. When necessary it distributes nonresident blocks across the forward pass and prefetches them through a device slot on a separate stream. Up to 16 blocks can be staged in pinned host memory. Desktop memory use can change while a job runs.
 - The engine supports this checkpoint family and image inference only. The [Tela v0.5.20 source](https://github.com/sfumato-ai/tela/tree/v0.5.20) served as a reference for tensor layouts and numerical comparisons. Running the CLI requires no Tela installation.
 

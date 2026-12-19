@@ -1,5 +1,31 @@
 # RTX 5080 measurements
 
+## UHD, eight images per invocation
+
+On this RTX 5080, eight 3840×2160 text-to-image PNGs took **66.52 s** including startup, weight loading, all six PDD steps per seed, VAE decoding, PNG writes and exit. The model works at 3840×2176 throughout. UHD export drops eight pixel rows from each edge along the vertical axis.
+
+| Build | PNG size | Wall (s) | Mean denoise (s) | Mean decode (s) | Resident blocks |
+|---|---|---:|---:|---:|---:|
+| 23dee26 | 3840×2176 | 72.62 | 7.222 | 0.811 | 46 |
+| Fused QKV and SwiGLU correction, GPU VAE assembly | 3840×2160 | 67.09 | 6.756 | 0.631 | 43 |
+| Added gated correction and fused normalization | 3840×2160 | 69.35 | 6.463 | 0.620 | 42 |
+| 1607e09, reduced workspace | 3840×2160 | 66.52 | 6.465 | 0.629 | 44 |
+
+These are single runs of the same prompt and seeds 42–49 with profiling enabled. The original CLI wrote the full canvas. The updated CLI generated the same number of tokens and wrote the UHD crop. The last run averaged 7.22 images/min. NVML reported 4,348 MiB used before startup and a peak of 15,383 MiB including the desktop. File cache and desktop load varied. In particular the last two builds had nearly identical denoising times, with most of their wall-time difference coming from loading weights.
+
+Nsight Systems originally attributed 34% of GPU kernel time to FP8 SDPA and 30% to NVFP4 GEMMs. The optimized path folds the rank-32 expansions into QKV preparation, SwiGLU packing and gated residual updates. The measured attention stage now includes QKV correction and takes about 2.99 s/image. The VAE uses 60-tile groups, cuBLASLt bias epilogues and GPU overlap blending. The final run saved 6.06 s in denoising and 1.45 s in decoding across eight images.
+
+Reproduce the UHD run with a fresh output directory and the model path configured per README.
+
+```sh
+python3 tools/benchmark.py --size 3840x2160 --seed 42 --profile --keep outputs/uhd-bench \
+  --prompt "A wildlife photograph of a single red fox sitting in fresh snow, chest up portrait, centered, both ears in frame, looking directly into the lens. Bright amber eyes, fine white whiskers, orange winter coat with a white bib. Soft morning light catches the guard hairs along its ears. Dark evergreen forest softly blurred behind, fine falling snow, natural color, crisp focus on the eyes." 8
+```
+
+The default seed generator is unchanged. The optional `--rng philox` path was used to check two 3840×2176 prompts against Tela v0.5.20 for obvious errors in the image pipeline. It is independent of the timings above.
+
+## Earlier 1920×1088 measurements
+
 For 1920×1088 text-to-image, use **`--count 32` for sustained generation**. This was the smallest count reaching 90% of the highest measured throughput. It delivered 93.7% of the throughput at 64 images and completed 49.5 seconds sooner. For a quick preview use the default count of one. Images are decoded after the denoising phase of the whole invocation.
 
 ## End-to-end sweep
