@@ -8,7 +8,7 @@ void forward(Weights &w, B *x, B *a, B *b, float2 *r, int batch) {
         string p = "decoder.transformer_blocks." + to_string(layer) + ".";
         norm(a, x, w.b(p + "norm1.weight", d), n, d);
         linear(w, p + "attn.to_qkv", b, a, n, d * 3, d, true);
-        qkv(a, b, nullptr, nullptr, r, n, 16, 16, 64, 16, 0, true);
+        qkv(a, b, nullptr, nullptr, r, n, 16, 16, 64, 16, 1e-5, true);
         attention(a, a + n * d, a + 2 * n * d, b, batch, seq, 16, 16, 64, false);
         linear(w, p + "attn.to_out", a, b, n, d, d, true);
         add(x, a, n, d, {}, w.b(p + "scale1", d));

@@ -79,10 +79,10 @@ __global__ void transpose_heads(B *out, const B *input, const B *qn, const B *kn
         return;
     }
     float f = 0;
-    if (w)
+    if (w || eps > 0)
         for (int c = lane; c < d; c += 32)
             f += float(x[c]) * float(x[c]);
-    float inv = w ? rsqrtf(sum32(f) / d + eps) : 1;
+    float inv = (w || eps > 0) ? rsqrtf(sum32(f) / d + eps) : 1;
     for (int c = lane; c < pairs; c += 32) {
         float a = float(x[c]) * inv * (w ? float(w[c]) : 1),
               b = float(x[c + pairs]) * inv * (w ? float(w[c + pairs]) : 1);
@@ -203,4 +203,60 @@ __global__ void expand_kernel(B *out, const unsigned char *codes, const unsigned
 void expand(B *out, const FP4 &f) {
     expand_kernel<<<f.k * f.n / 256, 256>>>(out, (const unsigned char *)f.weight,
                                             (const unsigned char *)f.scales, f.smooth, f.k, f.k * f.n, f.alpha);
+}
+namespace {
+// One warp owns a 128-d head. The first 96 components of the vector form
+// 48 complex pairs, the remaining 32 pass through the rotation unchanged.
+__global__ void prepare8(unsigned *dst, const B *src, const B *qn, const B *kn, const float2 *rope, int n) {
+    int warp = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x % 32;
+    int row = warp / 168, which = warp / 56 % 3, h = warp % 56;
+    if (row >= n)
+        return;
+    uint2 raw = ((const uint2 *)src)[warp * 32 + lane];
+    auto data = (B *)&raw;
+    float v[4];
+#pragma unroll
+    for (int j = 0; j < 4; j++)
+        v[j] = data[j];
+    if (which != 2) {
+        float ss = 0;
+#pragma unroll
+        for (int j = 0; j < 4; j++)
+            ss += v[j] * v[j];
+        float scale = rsqrtf(sum32(ss) * (1.f / 128) + 1e-5f);
+        uint2 coeff = ((const uint2 *)(which ? kn : qn))[lane];
+#pragma unroll
+        for (int j = 0; j < 4; j++) {
+            float a = v[j] * scale * float(((B *)&coeff)[j]);
+            float other = __shfl_sync(0xffffffff, a, lane < 12 ? lane + 12 : lane - 12);
+            if (lane < 24) {
+                auto z = rope[row * 48 + lane % 12 * 4 + j];
+                a = a * z.x + (lane < 12 ? -other : other) * z.y;
+            }
+            v[j] = a;
+        }
+    }
+    dst[((which * n + row) * 56 + h) * 32 + lane] = __nv_fp8x4_e4m3(make_float4(v[0], v[1], v[2], v[3])).__x;
+}
+__global__ void widen8(B *out, const __nv_fp8x4_e4m3 *in, int count) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    if (i < count) {
+        float4 v = in[i].operator float4();
+        uint2 packed;
+        B *d = (B *)&packed;
+        d[0] = v.x;
+        d[1] = v.y;
+        d[2] = v.z;
+        d[3] = v.w;
+        ((uint2 *)out)[i] = packed;
+    }
+}
+} // namespace
+void attn8(void *, void *, void *, void *, int);
+void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n) {
+    auto *p = (unsigned char *)buf;
+    prepare8<<<n * 42, 128>>>((unsigned *)p, src, qn, kn, r, n);
+    int size = n * 7168;
+    attn8(p, p + size, p + 2 * size, src, n);
+    widen8<<<size / 1024, 256>>>(out, (const __nv_fp8x4_e4m3 *)src, size / 4);
 }

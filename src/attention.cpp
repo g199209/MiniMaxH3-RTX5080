@@ -37,7 +37,51 @@ struct Plan {
     }
     ~Plan() { cudaFree(scratch); }
 };
+
+using P = std::shared_ptr<fe::graph::Tensor_attributes>;
+struct Plan8 {
+    fe::graph::Graph g;
+    P q, k, v, y, one, ds, sc, mx, my;
+    void *scratch = nullptr;
+    float *values = nullptr;
+    Plan8(cudnnHandle_t handle, int n) {
+        using T = fe::DataType_t;
+        g.set_io_data_type(T::FP8_E4M3).set_intermediate_data_type(T::FLOAT).set_compute_data_type(T::FLOAT);
+        auto a = fe::graph::Tensor_attributes().set_dim({1, 56, n, 128}).set_stride({n * 7168, 128, 7168, 1});
+        q = g.tensor(a);
+        k = g.tensor(a);
+        v = g.tensor(a);
+        auto f = fe::graph::Tensor_attributes()
+                     .set_dim({1, 1, 1, 1})
+                     .set_stride({1, 1, 1, 1})
+                     .set_data_type(T::FLOAT);
+        one = g.tensor(f);
+        ds = g.tensor(f);
+        sc = g.tensor(f);
+        auto opt =
+            fe::graph::SDPA_fp8_attributes().set_generate_stats(false).set_attn_scale(1 / std::sqrt(128.f));
+        auto out = g.sdpa_fp8(q, k, v, one, one, one, ds, sc, one, opt);
+        y = out[0];
+        mx = out[2];
+        my = out[3];
+        y->set_output(true).set_dim({1, 56, n, 128}).set_stride({n * 7168, 128, 7168, 1});
+        for (auto t : {mx, my})
+            t->set_output(true).set_dim({1, 1, 1, 1}).set_stride({1, 1, 1, 1}).set_data_type(T::FLOAT);
+        check(g.build(handle, {fe::HeurMode_t::A}));
+        int64_t size = 0;
+        check(g.get_workspace_size(size));
+        if (cudaMalloc(&scratch, size + 256) != cudaSuccess)
+            throw std::runtime_error("FP8 SDPA workspace");
+        values = (float *)scratch;
+        float c[] = {1, 1.f / 448, 448};
+        if (cudaMemcpy(values, c, sizeof(c), cudaMemcpyHostToDevice) != cudaSuccess)
+            throw std::runtime_error("FP8 SDPA scales");
+    }
+    ~Plan8() { cudaFree(scratch); }
+};
+
 struct Engine {
+    std::map<int, Plan8> fp8;
     cudnnHandle_t handle;
     std::map<std::array<int, 6>, Plan> plans;
     Engine() {
@@ -46,10 +90,19 @@ struct Engine {
     }
     ~Engine() {
         plans.clear();
+        fp8.clear();
         cudnnDestroy(handle);
     }
 };
 } // namespace
+void attn8(void *q, void *k, void *v, void *y, int n) {
+    static Engine engine;
+    auto &p = engine.fp8.try_emplace(n, engine.handle, n).first->second;
+    auto s = p.values;
+    std::unordered_map<P, void *> pack = {{p.q, q},      {p.k, k},      {p.v, v},      {p.y, y},     {p.one, s},
+                                          {p.ds, s + 1}, {p.sc, s + 2}, {p.mx, s + 3}, {p.my, s + 4}};
+    check(p.g.execute(engine.handle, pack, s + 64));
+}
 void attention(void *q, void *k, void *v, void *out, int batch, int n, int h, int kv, int d, bool causal) {
     static Engine engine;
     auto &p = engine.plans.try_emplace({batch, n, h, kv, d, causal}, engine.handle, batch, n, h, kv, d, causal)

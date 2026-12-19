@@ -1,6 +1,7 @@
 #include "h3.hpp"
 #include <nvml.h>
 #include <random>
+void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int);
 namespace {
 constexpr int D = 5376, F = 14336, A = 7168, blocks = 50;
 constexpr size_t slot = 216 * MiB;
@@ -45,6 +46,8 @@ struct Work {
           scratch(size_t(m) * F), ada(3 * 6 * D * 4), x(hidden.at()), a(large.at()), b(medium.at()),
           c(small.at()) {}
     void attend(int rows, B *qn, B *kn, float2 *r) {
+        if (r)
+            return dit_attn(c, a, b, qn, kn, r, rows);
         qkv(b, a, qn, kn, r, rows, 56, 56, 128, r ? 48 : 0, 1e-5);
         attention(b, b + rows * A, b + 2 * rows * A, c, 1, rows, 56, 56, 128, false);
     }
