@@ -31,7 +31,7 @@ endforeach()
 
 add_library(h3core STATIC
     src/attention.cpp src/ops.cu src/weights.cpp src/linear.cpp
-    src/noise.cpp src/text.cpp src/prompt.cpp src/dit.cpp src/decode.cpp src/reference.cu src/image.cpp)
+    src/noise.cpp src/text.cpp src/prompt.cpp src/dit.cpp src/decode.cu src/reference.cu src/image.cpp)
 target_include_directories(h3core SYSTEM PRIVATE ${frontend_SOURCE_DIR}/include)
 target_include_directories(h3core PUBLIC src)
 target_link_libraries(h3core PUBLIC CUDA::nvml CUDA::nvrtc CUDA::cuda_driver CUDA::cudart

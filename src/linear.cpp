@@ -20,7 +20,39 @@ struct Layout {
         cublasLtMatrixLayoutDestroy(c);
     }
 };
+// Decoder and vision MLPs reuse the same few shapes across layers.
+struct BiasedGemm {
+    cublasLtMatrixLayout_t a, b, c;
+    cublasLtMatmulDesc_t op;
+    cublasLtMatmulAlgo_t algo;
+    void set_bias(const B *ptr) {
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_BIAS_POINTER, &ptr, sizeof(ptr)));
+    }
+    BiasedGemm(cublasLtHandle_t lt, cublasLtMatmulPreference_t pref, int m, int n, int k, const B *bias) {
+        blas(cublasLtMatrixLayoutCreate(&a, CUDA_R_16BF, k, n, k));
+        blas(cublasLtMatrixLayoutCreate(&b, CUDA_R_16BF, k, m, k));
+        blas(cublasLtMatrixLayoutCreate(&c, CUDA_R_16BF, n, m, n));
+        blas(cublasLtMatmulDescCreate(&op, CUBLAS_COMPUTE_32F, CUDA_R_32F));
+        auto tr = CUBLAS_OP_T;
+        auto ep = CUBLASLT_EPILOGUE_BIAS;
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_TRANSA, &tr, sizeof(tr)));
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_EPILOGUE, &ep, sizeof(ep)));
+        set_bias(bias);
+        int found = 0;
+        cublasLtMatmulHeuristicResult_t result{};
+        blas(cublasLtMatmulAlgoGetHeuristic(lt, op, a, b, c, c, pref, 1, &result, &found));
+        require(found == 1, "no algorithm for BF16 bias");
+        algo = result.algo;
+    }
+    ~BiasedGemm() {
+        cublasLtMatmulDescDestroy(op);
+        cublasLtMatrixLayoutDestroy(a);
+        cublasLtMatrixLayoutDestroy(b);
+        cublasLtMatrixLayoutDestroy(c);
+    }
+};
 struct Context {
+    std::map<std::array<int, 3>, BiasedGemm> biased;
     cublasHandle_t bf;
     cublasLtHandle_t lt;
     cublasLtMatmulDesc_t op;
@@ -76,7 +108,18 @@ void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta) {
                       &beta, out, CUDA_R_16BF, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
 }
 void linear(Weights &w, const string &p, B *out, const B *x, int m, int n, int k, bool has_bias) {
-    gemm(out, x, w.b(p + ".weight", size_t(n) * k), m, n, k);
+    auto *weight = w.b(p + ".weight", size_t(n) * k);
+    if (has_bias && k >= 1024 && p.starts_with("decoder.")) {
+        auto *offset = w.b(p + ".bias", n);
+        auto &c = ctx();
+        auto &plan = c.biased.try_emplace({m, n, k}, c.lt, c.pref, m, n, k, offset).first->second;
+        plan.set_bias(offset);
+        float alpha = 1, beta = 0;
+        blas(cublasLtMatmul(c.lt, plan.op, &alpha, weight, plan.a, x, plan.b, &beta, out, plan.c, out, plan.c,
+                            &plan.algo, c.work.ptr, c.work.bytes, nullptr));
+        return;
+    }
+    gemm(out, x, weight, m, n, k);
     if (has_bias)
         bias(out, w.b(p + ".bias", n), m, n);
 }
