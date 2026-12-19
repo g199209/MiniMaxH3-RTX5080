@@ -86,7 +86,7 @@ Run five fixed prompts at their original sizes with both modes. The prompts in [
 python3 tools/quality.py --output outputs/comparison
 ```
 
-Open `outputs/comparison/index.html` and click on a preview to move the 100% crops. The two local crops move together. To add the official column, pass `--official DIR` with local copies of `detailed.png`, `portrait.png`, `still-life.png`, `landscape.png` and `large.png`. Matching JSON sidecars, if present, are checked for prompt agreement. Use `--report-only` to rebuild the page from the existing images and logs. The script makes no API requests.
+Open `outputs/comparison/index.html` and click on a preview to move the 100% crops. The two local crops move together. To add the official column, pass `--official DIR` with local copies of `detailed.png`, `portrait.png`, `still-life.png`, `landscape.png` and `large.png`. Matching JSON sidecars, if present, are checked for prompt agreement. Use `--report-only` to rebuild the page from the existing images and logs. The script makes no API requests. Both viewers copy external PNGs into an `assets/` subdirectory. Keep the report directory together when moving or serving it.
 
 ## Implementation
 

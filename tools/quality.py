@@ -1,9 +1,10 @@
 """Run the fixed H3 scenes locally and build an offline full-resolution comparison."""
 import argparse
+import hashlib
 import json
-import os
 from pathlib import Path
 import re
+import shutil
 import struct
 import subprocess
 from urllib.parse import quote
@@ -26,6 +27,24 @@ def check_image(path, width, height):
         raise ValueError(f"Expected {width}x{height} PNG at {path}")
 
 
+def image_url(path, root):
+    """Keep every image under the directory served by an isolated HTML preview."""
+    path, root = path.resolve(), root.resolve()
+    if not path.is_relative_to(root):
+        # Different sources can have the same filename. Use content addresses
+        # so refreshing the report also refreshes cached external images.
+        digest = hashlib.sha256()
+        with path.open("rb") as source:
+            for chunk in iter(lambda: source.read(1024 * 1024), b""):
+                digest.update(chunk)
+        dest = root / "assets" / (digest.hexdigest() + ".png")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if not dest.exists() or dest.stat().st_size != path.stat().st_size:
+            shutil.copyfile(path, dest)
+        path = dest
+    return quote(path.relative_to(root).as_posix())
+
+
 def run(options):
     scenes = []
     for key, title, w, h, api_point, local_point in SCENES:
@@ -38,7 +57,7 @@ def run(options):
             meta = ref.with_suffix(".json")
             if meta.exists() and json.loads(meta.read_text())["revised_prompt"].strip() != prompt:
                 raise ValueError(f"Prompt mismatch for {ref}")
-            images.append(["MiniMax 官方", quote(os.path.relpath(ref, options.output)), api_point])
+            images.append(["MiniMax 官方", image_url(ref, options.output), api_point])
         for group, label, flags in [("baseline", "本地 · Fast", ["--fast"]), ("final", "本地 · 默认", [])]:
             png = options.output / group / f"{key}.png"
             log = png.with_suffix(".log")
@@ -57,7 +76,7 @@ def run(options):
                 raise ValueError(f"Check --fast in {log}")
             seconds = float(timing[1]) / 1000
             print(f"{key} {group} denoise {seconds:.3f} s", flush=True)
-            images.append([f"{label} · DiT {seconds:.2f} s", f"{group}/{key}.png", local_point])
+            images.append([f"{label} · DiT {seconds:.2f} s", image_url(png, options.output), local_point])
         scenes.append(dict(title=title, size=size, prompt=prompt, images=images))
     write_report(scenes, options.output, options.seed)
 

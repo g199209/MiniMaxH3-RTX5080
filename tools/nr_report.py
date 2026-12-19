@@ -1,10 +1,8 @@
 """Compare native H3, stateless neural rendering and 1440p upscaling offline."""
 import argparse
-import os
 from pathlib import Path
-from urllib.parse import quote
 
-from quality import PROMPTS, SCENES, check_image, write_report
+from quality import PROMPTS, SCENES, check_image, image_url, write_report
 
 # The lower-resolution generation has a different composition, even with the same seed.
 SR_POINTS = {
@@ -25,7 +23,7 @@ def report(root, native, official, seed):
 
         def entry(label, path, pos, group, size):
             check_image(path, *size)
-            return [label, quote(os.path.relpath(path, root)), pos, group]
+            return [label, image_url(path, root), pos, group]
 
         base = entry("H3", native / filename, point, 0, (w, h))
         native_images = [base]

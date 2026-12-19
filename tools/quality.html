@@ -20,6 +20,7 @@ span,p {color:#a9b3bb}
 p {margin:7px 0 14px}
 figure {margin:0;background:#090c0f;display:grid;place-items:center;height:min(35vh,24vw);border-radius:6px;overflow:hidden}
 img {display:block;max-width:100%;max-height:min(35vh,24vw);cursor:crosshair}
+canvas[hidden] {display:none}
 canvas {display:block;margin-top:10px;width:100%;border-radius:6px}
 details {margin-top:18px}
 @media(max-width:750px){main{display:block}article{margin-bottom:20px}figure{height:auto}img{max-height:55vh}}
@@ -64,13 +65,21 @@ function select(index) {
   main.replaceChildren();
   views = mode.images.map(([title,src,point,group],i) => {
     const el = document.createElement("article");
-    el.innerHTML = '<h2><b></b><a target="_blank" rel="noopener">原图 ↗</a></h2><figure><img></figure><canvas></canvas>';
+    el.innerHTML = '<h2><b></b><a target="_blank" rel="noopener">原图 ↗</a></h2><figure><img><span hidden role="alert">图片加载失败，请检查报告目录中的 PNG 文件。</span></figure><canvas hidden></canvas>';
     el.querySelector("b").textContent = title;
     el.querySelector("a").href = src;
     const img = el.querySelector("img");
     const link = group ?? (mode.images.length === 2 || i > 0);
     img.alt = title;
-    img.onload = paint;
+    const canvas = el.querySelector("canvas");
+    img.onload = () => {
+      canvas.hidden = false;
+      paint();
+    };
+    img.onerror = () => {
+      img.remove();
+      el.querySelector("span").hidden = false;
+    };
     img.onclick = event => {
       const rect = img.getBoundingClientRect();
       const pos = [(event.clientX-rect.x)/rect.width,(event.clientY-rect.y)/rect.height];
@@ -79,7 +88,7 @@ function select(index) {
     };
     img.src = src;
     main.append(el);
-    return {img,link,point,canvas:el.querySelector("canvas")};
+    return {img,link,point,canvas};
   });
 }
 scenes.forEach((scene,index) => {
