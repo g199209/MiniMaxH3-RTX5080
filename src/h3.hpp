@@ -66,6 +66,8 @@ struct File {
     vector<float> sigmas;
     // Private tensor namespace keeps offline-swizzled scales out of standard readers.
     static constexpr std::string_view layout_v1 = "h3.sm120.v1.";
+    static constexpr const char *fold_key = "h3.folded_lora";
+    string folded_lora;
     bool prepacked = false;
     explicit File(const fs::path &);
     ~File();

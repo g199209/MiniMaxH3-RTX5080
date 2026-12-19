@@ -57,9 +57,11 @@ Options parse(int argc, char **argv) {
                 o.pictures.push_back(path);
         } else if (key == "--schedule")
             o.schedule = value();
-        else if (key == "--lora")
+        else if (key == "--lora") {
+            require(o.adapter.empty(), "specify --lora only once");
             o.adapter = value();
-        else if (key == "--steps") {
+            require(!o.adapter.empty(), "empty --lora");
+        } else if (key == "--steps") {
             o.steps = number<int>(value());
             require(o.steps >= 1 && o.steps <= 100, "steps must be 1..100");
         } else if (key == "--size") {
@@ -379,6 +381,7 @@ int run(int argc, char **argv) {
                "[-o FILE.mp4]\n"
                "Default: sulphur-3-ref2va, Flex 6 steps, FP4 attention, 1344x768, 5 s at 24 fps, output.mp4\n"
                "Prefers sulphur-3-ref2va-flex.h3 when installed. Use --lora flex for runtime Flex.\n"
+               "Folded checkpoints reject additional LoRAs. Omit --lora when using them by path.\n"
                "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
                "Explicit options override preset defaults. Duration and audio are unchanged.\n";
         return 0;
@@ -386,8 +389,9 @@ int run(int argc, char **argv) {
     signal(SIGPIPE, SIG_IGN);
     Timer total, stage;
     auto o = parse(argc, argv);
-    resolve(o);
+    select_checkpoint(o);
     File checkpoint(o.checkpoint);
+    resolve(o, checkpoint);
     validate(checkpoint);
     auto cp = paths(o);
     // Issue the first Qwen reads while CUDA and the media inputs initialize.

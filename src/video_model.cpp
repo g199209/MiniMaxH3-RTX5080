@@ -2,6 +2,8 @@
 #include "models/h3/config.h"
 #include "models/h3/lora_policy.h"
 #include "video.hpp"
+#include <fstream>
+#include <nlohmann/json.hpp>
 #include <unistd.h>
 
 namespace video {
@@ -47,7 +49,7 @@ void validate(const File &file) {
     }
 }
 
-void resolve(Options &o) {
+void select_checkpoint(Options &o) {
     const bool reference = !o.pictures.empty() || !o.guides.empty() || !o.audio.empty();
     if (o.model.empty())
         o.model = "sulphur-3-ref2va";
@@ -75,6 +77,36 @@ void resolve(Options &o) {
         require(!reference, "use a reference-capable checkpoint for --ref");
     if (o.model == "ref2va")
         require(reference, "Ref2VA needs a reference");
+}
+
+namespace {
+// Older exports did not distinguish a plain SM120 layout from a folded one.
+string fold_state(const File &file, const fs::path &path) {
+    if (!file.folded_lora.empty()) {
+        const auto &value = file.folded_lora;
+        require(value == "none" || value == "flex" || value == "turbo" || value == "custom",
+                "invalid h3.folded_lora metadata");
+        return value;
+    }
+    auto stem = path.stem().string();
+    if (stem == "flex" || stem.ends_with("-flex"))
+        return "flex";
+    if (stem == "turbo" || stem.ends_with("-turbo"))
+        return "turbo";
+    return file.prepacked ? "unknown" : "none";
+}
+} // namespace
+
+void resolve(Options &o, const File &file) {
+    const bool reference = !o.pictures.empty() || !o.guides.empty() || !o.audio.empty();
+    const auto folded = fold_state(file, o.checkpoint);
+    if (folded == "flex" || folded == "turbo") {
+        require(!o.fast_preview || folded == "turbo",
+                "--fast-preview would add Turbo to folded Flex. Omit --model for the preview preset.");
+        require(o.schedule.empty() || o.schedule == folded,
+                "checkpoint has a folded " + folded + " LoRA. Use --schedule " + folded);
+        o.schedule = folded;
+    }
     // Sulphur's Ref2VA checkpoint uses the same adapters for text and endpoint conditioning.
     const bool ref_adapter = reference || o.model == "sulphur-3-ref2va";
     if (o.adapter.empty() && o.schedule.empty()) {
@@ -85,6 +117,12 @@ void resolve(Options &o) {
     }
     if (o.adapter == "none")
         o.adapter.clear();
+    if (!o.adapter.empty()) {
+        require(folded != "unknown", "legacy packed checkpoint has no LoRA metadata. Use the original "
+                                     "base checkpoint for a runtime LoRA, or specify only --schedule.");
+        require(folded == "none", "checkpoint already has a folded " + folded +
+                                      " LoRA. Omit --lora or select an unfused base checkpoint.");
+    }
     if (o.adapter == "turbo")
         o.adapter = o.root / "loras" /
                     (ref_adapter ? "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
@@ -125,7 +163,7 @@ void resolve(Options &o) {
 namespace {
 // Store tensors in name order inside each block. FP4 scale tiles and the
 // smoothed down projection come from the same kernels used at runtime.
-void prepare_layout(const File &file, const fs::path &path) {
+void prepare_layout(const File &file, const fs::path &path, const string &folded) {
     require(!file.prepacked, "checkpoint is already packed");
     vector<tela::TensorSpec> specs;
     auto in_slot = [](const string &key) {
@@ -139,7 +177,8 @@ void prepare_layout(const File &file, const fs::path &path) {
             specs.push_back({string(File::layout_v1) + key, dtype, {t.shape.begin(), t.shape.end()}, t.bytes});
         }
     }
-    tela::SafetensorsStreamWriter out(path, specs);
+    std::pair<string, string> meta[]{{File::fold_key, folded}};
+    tela::SafetensorsStreamWriter out(path, specs, meta);
     Weights staging(file, h3dit::slot);
     string layer;
     for (const auto &spec : specs) {
@@ -160,12 +199,33 @@ void prepare_layout(const File &file, const fs::path &path) {
     }
     out.finish();
 }
+
+// Tela exports portable weights without recording its folded adapters.
+// Preserve all tensor offsets relative to the end of the extended header.
+void write_folded_portable(const File &file, const fs::path &path, const string &folded) {
+    uint64_t size;
+    memcpy(&size, file.base, sizeof(size));
+    const char *data = file.base + 8 + size;
+    auto header = nlohmann::ordered_json::parse(file.base + 8, data);
+    header["__metadata__"][File::fold_key] = folded;
+    auto text = header.dump();
+    text.resize((text.size() + 7) / 8 * 8, ' ');
+    size = text.size();
+    std::ofstream out;
+    out.exceptions(std::ios::badbit | std::ios::failbit);
+    out.open(path, std::ios::binary);
+    out.write(reinterpret_cast<const char *>(&size), sizeof(size));
+    out.write(text.data(), text.size());
+    out.write(data, file.len - (data - file.base));
+    out.close();
+}
 } // namespace
 
 int convert_model(int argc, char **argv) {
     fs::path input, output;
     av::W4A4LoadOptions opts;
     vector<tela::lora::File> adapters;
+    string preset;
     for (int i = 2; i < argc; ++i) {
         string key = argv[i];
         if (key == "--help") {
@@ -180,9 +240,17 @@ int convert_model(int argc, char **argv) {
             input = val;
         else if (key == "-o" || key == "--output")
             output = val;
-        else if (key == "--fold")
+        else if (key == "--fold") {
+            for (const auto &prior : adapters)
+                require(!fs::equivalent(prior.path, val), "cannot --fold the same LoRA twice");
+            auto name = val.filename().string();
+            if (name.starts_with("pika_h3_flex") ||
+                (name.starts_with("minimax_h3_") && name.contains("_turbo_"))) {
+                require(preset.empty(), "cannot --fold two acceleration LoRAs");
+                preset = name.starts_with("pika_h3_flex") ? "flex" : "turbo";
+            }
             adapters.push_back({val, 1.f, tela::lora::Apply::fold});
-        else if (key == "--act-scales")
+        } else if (key == "--act-scales")
             opts.act_scales = val;
         else if (key == "--hessians")
             opts.hessians_dir = val;
@@ -192,6 +260,11 @@ int convert_model(int argc, char **argv) {
     require(!input.empty() && !output.empty(), "expected --input and -o");
     require(!fs::exists(output), "output already exists");
     File f(input);
+    auto folded = fold_state(f, input);
+    if (!adapters.empty()) {
+        require(folded == "none", "cannot --fold a LoRA into an already folded or unmarked packed checkpoint");
+        folded = preset.empty() ? "custom" : preset;
+    }
     require(f.tensors.contains("audio_patch_proj.weight"), "expected H3 video DiT");
     require(f.tensors.contains("adaln_t_table"), "run AdaLN preprocessing on the full checkpoint first");
     require(!f.tensors.contains("blocks.0.attn.qkv_proj.weight_codebook"),
@@ -210,7 +283,7 @@ int convert_model(int argc, char **argv) {
                     "NVFP4 is already calibrated. Fold adapters on the BF16 or INT8 source.");
             validate(f);
             if (pack)
-                prepare_layout(f, tmp);
+                prepare_layout(f, tmp, folded);
             else {
                 require(!f.prepacked, "expected a standard video source");
                 fs::copy_file(input, tmp);
@@ -221,11 +294,15 @@ int convert_model(int argc, char **argv) {
             };
             const auto lines = av::linears_for(true);
             auto stack = tela::lora::open(adapters, lines.all, av::lora_policy());
-            av::export_self_contained_nvfp4(input, stack, pack ? intermediate : tmp, nullptr, opts);
-            if (pack) {
+            const bool annotate = pack || folded != "none";
+            av::export_self_contained_nvfp4(input, stack, annotate ? intermediate : tmp, nullptr, opts);
+            if (annotate) {
                 File converted(intermediate);
                 validate(converted);
-                prepare_layout(converted, tmp);
+                if (pack)
+                    prepare_layout(converted, tmp, folded);
+                else
+                    write_folded_portable(converted, tmp, folded);
                 fs::remove(intermediate);
             }
         }

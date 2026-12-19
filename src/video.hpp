@@ -14,7 +14,8 @@ struct Options {
 };
 tela::engine::Prompt encode(const tela::engine::CodecPaths &, const tela_inputs &,
                             const tela::engine::Geometry &, const tela::engine::KeyframeInputs &);
-void resolve(Options &);
+void select_checkpoint(Options &);
+void resolve(Options &, const File &);
 void validate(const File &);
 int convert_model(int, char **);
 int run(int, char **);

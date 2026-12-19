@@ -50,7 +50,19 @@ Convert [Sulphur-3](https://huggingface.co/SulphurAI/Sulphur-3)'s `s3_ref2va.saf
 | `sulphur-3-ref2va` (default) | Text, keyframes or references | Flex, 6 LCM updates |
 | File path | Explicit compatible video DiT | Base |
 
-Use `--lora none` for base weights with 25 Euler steps. `--lora flex`, `--lora turbo` or `--lora FILE` add a runtime adapter on top of the SVDQuant residual. The supported acceleration layout uses rank 384 for joint QKV and 128 for the other projections. The optional FL Turbo and FL Flex filenames are `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` and `pika_h3_flex_fl2va_v1_bf16.safetensors`. For a folded adapter, set `--schedule flex` or `--schedule turbo` and omit `--lora` to avoid applying the same adapter twice. An explicit `--steps N` overrides the preset step count.
+Use `--lora none` with the default model alias for base weights with 25 Euler steps. `--lora flex`, `--lora turbo` or `--lora FILE` add a runtime adapter on top of the SVDQuant residual. The supported acceleration layout uses rank 384 for joint QKV and 128 for the other projections. The optional FL Turbo and FL Flex filenames are `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` and `pika_h3_flex_fl2va_v1_bf16.safetensors`. An explicit `--steps N` overrides the preset step count.
+
+### LoRA selection
+
+| Options | Checkpoint and adapter |
+|---|---|
+| Default | Folded Flex when installed, otherwise base plus runtime Flex |
+| `--fast-preview` | Base plus runtime Turbo |
+| `--lora flex` | Base plus runtime Flex, even when folded Flex is installed |
+| `--model FILE` with recognized folded Flex | Flex schedule with no runtime adapter |
+| Folded Flex file with `--lora flex`, `--lora turbo`, `--lora FILE` or `--fast-preview` | Rejected before GPU initialization |
+
+Use `--lora` at most once. `--lora none` disables runtime adapters. It cannot remove a LoRA already folded into a file. The CLI infers the schedule for recognized folded Flex and Turbo files and rejects conflicting schedules. For custom folds specify the intended schedule. The startup log shows the selected checkpoint, runtime adapter and schedule.
 
 ## Generation
 
@@ -88,7 +100,11 @@ build/h3 convert --input s3_ref2va.safetensors \
   -o models/video/diffusion_models/sulphur-3-ref2va-flex.h3
 ```
 
-Only the regular `sulphur-3-ref2va` preset looks up this exact folded filename. It skips the runtime adapter. Explicit `--lora` or `--schedule` bypasses this lookup. When selecting a folded file by path, pass its schedule explicitly.
+Only the regular `sulphur-3-ref2va` preset looks up this exact folded filename. Explicit `--lora` or `--schedule` bypasses this lookup.
+
+New folded exports carry `h3.folded_lora` metadata in both formats. Packing a portable folded checkpoint preserves this marker. Allow space for an intermediate and final file when exporting with `--fold`. The converter rejects duplicate files and multiple recognized acceleration adapters.
+
+Legacy files without metadata use the stems `flex`, `turbo`, `*-flex` or `*-turbo` for identification. Other legacy packed files reject runtime LoRAs. Use the original base file for runtime adapters. Unmarked portable files with other names are treated as base weights, so keep the suffix on old folded exports.
 
 The same converter supports the other video checkpoints.
 

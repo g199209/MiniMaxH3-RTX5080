@@ -90,6 +90,8 @@ File::File(const fs::path &p) {
         prepacked = j.contains(string(layout_v1) + "adaln_t_table");
         for (auto &[name, t] : j.items()) {
             if (name == "__metadata__") {
+                if (t.contains(fold_key))
+                    folded_lora = t.at(fold_key).get<string>();
                 if (t.contains("config") && t["config"].is_string()) {
                     auto cfg = json::parse(t.at("config").get<string>(), nullptr, false);
                     if (cfg.contains("transformer") && cfg.at("transformer").contains("pdd_sigmas"))
