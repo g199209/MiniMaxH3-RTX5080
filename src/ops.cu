@@ -177,3 +177,30 @@ __global__ void product_kernel(B *y, const B *a, const B *b, int n) {
 void gated_product(B *y, const B *a, const B *b, int n) {
     product_kernel<<<(n + 255) / 256, 256>>>(y, a, b, n);
 }
+__global__ void ada_kernel(float *out, const __half *w, const B *b, const float *curve, int groups, int step) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    int j = groups == 1 ? i : i % (12 * 5376);
+    float v = b[j];
+    for (int k = 0; k < 8; k++)
+        v += float(w[j * 8 + k]) * curve[k + (i >= 12 * 5376 ? (6 - step) * 8 : 0)];
+    out[i] = v;
+}
+void project_ada(float *out, const void *w, const B *b, const float *curve, int groups, int step) {
+    ada_kernel<<<(groups == 1 ? 2 : 18) * 5376 / 256, 256>>>(out, (const __half *)w, b, curve, groups, step);
+}
+__global__ void expand_kernel(B *out, const unsigned char *codes, const unsigned char *scales, const B *pre,
+                              int k, int count, float alpha) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    if (i >= count)
+        return;
+    int c = i % k;
+    __nv_fp8_e4m3 sf;
+    sf.__x = scales[sfindex(i / k, c / 16, k / 16)];
+    constexpr float levels[] = {0, .5, 1, 1.5, 2, 3, 4, 6};
+    int code = (codes[i / 2] >> (4 * (1 - i % 2))) & 15;
+    out[i] = alpha * float(sf) * levels[code & 7] * (code & 8 ? -1.f : 1.f) * (pre ? float(pre[c]) : 1.f);
+}
+void expand(B *out, const FP4 &f) {
+    expand_kernel<<<f.k * f.n / 256, 256>>>(out, (const unsigned char *)f.weight,
+                                            (const unsigned char *)f.scales, f.smooth, f.k, f.k * f.n, f.alpha);
+}

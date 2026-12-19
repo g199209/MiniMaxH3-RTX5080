@@ -152,3 +152,5 @@ template <class T> vector<T> download(const T *src, size_t n) {
 }
 inline float2 rotation(float angle) { return {std::cos(angle), std::sin(angle)}; }
 void gated_product(B *, const B *, const B *, int);
+void project_ada(float *, const void *, const B *, const float *, int, int);
+void expand(B *, const FP4 &);

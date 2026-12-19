@@ -81,13 +81,16 @@ vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &im
         for (size_t j = 0; j < imgs.size(); j++)
             vision(v, imgs[j], x.at() + p.starts[j] * dim, depth.at() + p.starts[j] * dim, n * dim);
     }
+    Buffer deq(256 * MiB);
     Weights w(f, 264 * MiB);
-    Buffer a(size_t(m) * ff * 2), b(a.bytes), tmp(a.bytes), scratch(size_t(m) * ff);
+    Buffer a(size_t(m) * ff * 2), b(a.bytes), tmp(a.bytes);
     for (int i = 0; i < 50; i++) {
         w.reset();
         string base = "model.layers." + to_string(i) + ".", att = base + "self_attn.";
         auto fp = [&](string key, int k, int d, B *out, const B *in) {
-            FP4(w, base + key, k, d, false).run(out, in, n, scratch.ptr);
+            FP4 mat(w, base + key, k, d, false);
+            expand(deq.at(), mat);
+            gemm(out, in, deq.at(), n, d, k);
         };
         norm(a.at(), x.at(), w.b(base + "input_layernorm.weight", dim), n, dim, 1e-6);
         fp("self_attn.q_proj", dim, 8192, b.at(), a.at());
