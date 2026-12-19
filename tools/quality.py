@@ -78,14 +78,11 @@ def run(options):
             print(f"{key} {group} denoise {seconds:.3f} s", flush=True)
             images.append([f"{label} · DiT {seconds:.2f} s", image_url(png, options.output), local_point])
         scenes.append(dict(title=title, size=size, prompt=prompt, images=images))
-    write_report(scenes, options.output, options.seed)
 
-
-def write_report(scenes, output, seed):
     template = Path(__file__).with_suffix(".html").read_text(encoding="utf-8")
     data = json.dumps(scenes, ensure_ascii=False).replace("<", r"\u003c")
-    page = template.replace("__SEED__", str(seed)).replace("__DATA__", data)
-    (output / "index.html").write_text(page, encoding="utf-8")
+    page = template.replace("__SEED__", str(options.seed)).replace("__DATA__", data)
+    (options.output / "index.html").write_text(page, encoding="utf-8")
 
 
 if __name__ == "__main__":

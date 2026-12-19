@@ -13,7 +13,7 @@ cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts and the optional [DLSS-NR experiment](NR.md) use Python 3.
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts use Python 3.
 
 ## Models
 
@@ -86,7 +86,7 @@ Run five fixed prompts at their original sizes with both modes. The prompts in [
 python3 tools/quality.py --output outputs/comparison
 ```
 
-Open `outputs/comparison/index.html` and click on a preview to move the 100% crops. The two local crops move together. To add the official column, pass `--official DIR` with local copies of `detailed.png`, `portrait.png`, `still-life.png`, `landscape.png` and `large.png`. Matching JSON sidecars, if present, are checked for prompt agreement. Use `--report-only` to rebuild the page from the existing images and logs. The script makes no API requests. Both viewers copy external PNGs into an `assets/` subdirectory. Keep the report directory together when moving or serving it.
+Open `outputs/comparison/index.html` and click on a preview to move the 100% crops. The two local crops move together. To add the official column, pass `--official DIR` with local copies of `detailed.png`, `portrait.png`, `still-life.png`, `landscape.png` and `large.png`. Matching JSON sidecars, if present, are checked for prompt agreement. Use `--report-only` to rebuild the page from the existing images and logs. The script makes no API requests. The viewer copies external PNGs into an `assets/` subdirectory. Keep the report directory together when moving or serving it.
 
 ## Implementation
 

@@ -10,7 +10,7 @@ from tools.quality import image_url
 class ReportImages(unittest.TestCase):
     def test_isolated_report(self):
         with TemporaryDirectory() as tmp:
-            root = Path(tmp) / "nr"
+            root = Path(tmp) / "report"
             native = Path(tmp) / "quality" / "detailed.png"
             reference = Path(tmp) / "official" / "detailed.png"
             local = root / "model" / "image #1.png"
