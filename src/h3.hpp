@@ -137,7 +137,7 @@ struct Options {
     fs::path models, out;
     string prompt;
     vector<fs::path> refs;
-    int width = 1920, height = 1088, count = 1;
+    int width = 1920, height = 1088, count = 4;
     uint64_t seed = 0;
     bool profile = false;
     bool philox = false;

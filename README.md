@@ -43,10 +43,10 @@ build/test_encoder
 
 ## Generate
 
-For a batch of eight UHD images on the RTX 5080, run the following command from the project root.
+Run from the project root for four UHD images.
 
 ```sh
-build/h3 generate --size 3840x2160 --count 8 --seed 42 \
+build/h3 generate --size 3840x2160 --seed 42 \
   --prompt "A portrait of a red fox in snow, winter sunlight, pine forest" -o uhd/
 ```
 
@@ -56,18 +56,18 @@ UHD uses the 3840×2176 diffusion grid. PNG export crops eight pixels from the t
 
 ```sh
 build/h3 generate --prompt "A red fox standing in snow under pine trees" \
-  --size 1920x1088 --seed 42 -o fox.png
+  --size 1920x1088 --seed 42 --count 1 -o fox.png
 
 build/h3 generate --prompt "The fox from Picture 1 in a field of yellow flowers" \
-  --ref fox.png --seed 43 --count 4 -o variations/
+  --ref fox.png --seed 43 -o variations/
 
 build/h3 generate --prompt "The fox from Picture 1 sitting on the boat from Picture 2" \
-  --ref fox.png --ref boat.jpg --seed 44 -o at-sea.png
+  --ref fox.png --ref boat.jpg --seed 44 --count 1 -o at-sea.png
 ```
 
 - `--size` defaults to 1920x1088. Except for UHD, both dimensions must be multiples of 32 and at least 256. The pixel limit is 16 Mi pixels. Available VRAM and sequence length also constrain larger jobs.
 - Repeat `--ref` for PNG or JPEG inputs, in prompt order. Each reference is resized on a 32-pixel grid with a target short edge of 1024 and a maximum long edge of 2048.
-- `--count` defaults to one. For multiple images use an output directory. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
+- `--count` defaults to four. Use an output directory (default `outputs/`) or pass `--count 1` to write one PNG. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
 - `--rng mt19937` keeps the original generator. Use `--rng philox` for channel-major Philox4x32-10 noise when checking an image against Tela.
 - `--attention auto` is the default. At 4,096 or more total DiT tokens it uses NVFP4 in the middle 40 blocks and FP8 in the first 3 and last 7. Shorter sequences stay on FP8. Reference images contribute to the token count.
 - `--attention fp4` selects native NVFP4 attention for all 50 DiT blocks. This is the fastest UHD mode in the [eight-image benchmark](BENCHMARK.md). For fine patterns, distant architecture and other sensitive details, `--attention fp8` retains the previous cuDNN path. Changing precision can also change composition for the same seed.

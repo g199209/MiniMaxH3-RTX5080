@@ -75,7 +75,8 @@ Options parse(int argc, char **argv) {
     if (o.count == 1)
         require(o.out.extension() == ".png", "expected PNG output path");
     else
-        require(o.out.extension() != ".png", "use an output directory with --count > 1");
+        require(o.out.extension() != ".png",
+                "use a directory for multiple images (default 4) or pass --count 1 for a PNG file");
     return o;
 }
 void save(const Image &img, const fs::path &p, int crop_y) {
@@ -94,7 +95,8 @@ int main(int argc, char **argv) try {
         std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size WIDTHxHEIGHT]\n"
                      "            [--seed UINT64] [--rng mt19937|philox] [--attention auto|fp8|fp4] [--count "
                      "N] [--profile] [-o FILE.png "
-                     "| DIR]\n";
+                     "| DIR]\n"
+                     "Default: 4 images in outputs/. Use --count 1 for a single PNG.\n";
         return 0;
     }
     Timer wall, stage;
