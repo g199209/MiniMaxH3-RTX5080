@@ -2,6 +2,7 @@
 #include "latent.hpp"
 #include <fstream>
 #include <nlohmann/json.hpp>
+#include <random>
 #include <unistd.h>
 
 namespace {
@@ -53,6 +54,66 @@ void test_sdpa() {
             near(value, .25f, .004f);
     }
 }
+void test_flash4() {
+    constexpr int d = 128, heads = 56, a = d * heads;
+    auto weights = upload(vector<B>(d, B(1)));
+    for (int n : {64, 65, 127, 129, 257}) {
+        vector<B> x(3 * n * a, B(0));
+        auto rope = upload(vector<float2>(n * 48, make_float2(1, 0)));
+        Buffer work(n * a * 3), out(n * a * 2);
+        auto run = [&]() {
+            auto src = upload(x);
+            dit_attn(out.at(), src.at(), work.at(), weights.at(), weights.at(), rope.at<float2>(), n, {}, true);
+            return download(out.at(), n * a);
+        };
+        // With uniform logits the result must be the mean over *valid*
+        // tokens. A final impulse catches missing keys and padded mass.
+        std::fill_n(x.end() - a, a, B(1));
+        auto mean = run();
+        for (auto v : mean)
+            near(float(v) * n, 1.f, .055f);
+
+        // Independent scalar reference. Sample rows on both sides of
+        // the online softmax tile boundary and several independent heads.
+        std::mt19937 rng(1234);
+        std::normal_distribution<float> normal;
+        for (auto &v : x)
+            v = normal(rng);
+        auto got = run();
+        auto at = [&](int row, int part, int h) { return x.data() + (row * 3 + part) * a + h * d; };
+        auto inv = [](const B *row) {
+            float sum = 0;
+            for (int c = 0; c < d; c++)
+                sum += float(row[c]) * float(row[c]);
+            return 1.f / std::sqrt(sum / d + 1e-5f);
+        };
+        double norm = 0, err = 0;
+        for (int h : {0, 11, 55})
+            for (int row : {0, 7, 8, 15, 16, 63, n - 1}) {
+                float den = 0, expected[d] = {};
+                auto q = at(row, 0, h);
+                for (int i = 0; i < n; i++) {
+                    auto k = at(i, 1, h), v = at(i, 2, h);
+                    float dot = 0;
+                    for (int c = 0; c < d; c++)
+                        dot += float(q[c]) * float(k[c]);
+                    float p = std::exp(dot * inv(q) * inv(k) / std::sqrt(float(d)));
+                    den += p;
+                    for (int c = 0; c < d; c++)
+                        expected[c] += p * float(v[c]);
+                }
+                for (int c = 0; c < d; c++) {
+                    double ref = expected[c] / den;
+                    double delta = ref - float(got[row * a + h * d + c]);
+                    norm += ref * ref;
+                    err += delta * delta;
+                }
+            }
+        std::cerr << "NVFP4 n=" << n << " relative L2=" << std::sqrt(err / norm) << "\n";
+        require(err < .25 * .25 * norm, "NVFP4 attention diverged from scalar SDPA");
+    }
+}
+
 void test_dit_attention() {
     constexpr int rows = 129, d = 128, h = 56, a = d * h;
     vector<B> input(3 * rows * a, B(1));
@@ -211,6 +272,12 @@ void test_tiles() {
 } // namespace
 int main() {
     test_noise();
+    static_assert(!use_fp4(AttentionMode::Auto, 2048, 20));
+    static_assert(use_fp4(AttentionMode::Auto, 8239, 3));
+    static_assert(!use_fp4(AttentionMode::Auto, 8239, 43));
+    static_assert(!use_fp4(AttentionMode::FP8, 8239, 30));
+    static_assert(use_fp4(AttentionMode::FP4, 8239, 49));
+    test_flash4();
     test_tiles();
     test_correction();
     test_norm_pack();

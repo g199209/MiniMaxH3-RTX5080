@@ -47,6 +47,8 @@ def benchmark(args, count, sample):
         target = path / "one.png" if count == 1 else path
         cmd = [args.binary, "generate", "--seed", str(args.seed), "--size", args.size,
                "--prompt", args.prompt, "--count", str(count), "-o", str(target)]
+        if args.attention:
+            cmd.extend(["--attention", args.attention])
         if args.profile:
             cmd.append("--profile")
         for ref in args.ref:
@@ -90,6 +92,7 @@ if __name__ == "__main__":
     parser.add_argument("--size", default="1920x1088")
     parser.add_argument("--seed", type=int, default=123)
     parser.add_argument("--keep", type=Path, help="Retain PNGs and run logs below this directory")
+    parser.add_argument("--attention", choices=("fp4", "fp8", "auto"))
     parser.add_argument("--profile", action="store_true")
     parser.add_argument("--prompt", default=PROMPT)
     parser.add_argument("--ref", action="append", default=[])
