@@ -5,7 +5,7 @@ namespace video {
 struct Options {
     fs::path root, checkpoint, adapter, first, last, output;
     vector<fs::path> pictures, guides, audio;
-    string prompt, model;
+    string prompt, model, schedule;
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
     bool silent = false, profile = false, nvenc = true;

@@ -50,7 +50,9 @@ Options parse(int argc, char **argv) {
                 o.guides.push_back(path);
             else
                 o.pictures.push_back(path);
-        } else if (key == "--lora")
+        } else if (key == "--schedule")
+            o.schedule = value();
+        else if (key == "--lora")
             o.adapter = value();
         else if (key == "--steps") {
             o.steps = number<int>(value());
@@ -349,7 +351,8 @@ int run(int argc, char **argv) {
             << "h3 video --prompt TEXT [--model "
                "fl2va|ref2va|singularity|singularity-v2|sulphur-3|sulphur-3-ref2va|FILE]\n"
                "  [--models VIDEO_DIR] [--first-frame PNG] [--last-frame PNG] [--ref IMAGE|VIDEO|AUDIO ...]\n"
-               "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE]\n"
+               "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE] "
+               "[--schedule base|flex|turbo]\n"
                "  [--silent] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] [-o FILE.mp4]\n";
         return 0;
     }
@@ -362,7 +365,7 @@ int run(int argc, char **argv) {
     gpu(cudaGetDeviceProperties(&prop, 0));
     require(prop.major == 12 && prop.minor == 0, "video requires SM120");
     std::cerr << "model=" << o.checkpoint.filename() << " adapter=" << o.adapter.filename()
-              << " steps=" << o.steps << " seed=" << o.seed << "\n";
+              << " schedule=" << o.schedule << " steps=" << o.steps << " seed=" << o.seed << "\n";
     Inputs inputs(o);
     auto &in = inputs.in;
     auto g = av::geometry(in, o.pack, &inputs.keys);

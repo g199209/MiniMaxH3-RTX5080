@@ -60,7 +60,7 @@ void resolve(Options &o) {
         require(!reference, "use a reference-capable checkpoint for --ref");
     if (o.model == "ref2va" || o.model == "sulphur-3-ref2va")
         require(reference, "Ref2VA needs a reference");
-    if (o.adapter.empty() && !o.steps && (o.model == "ref2va" || o.model == "fl2va"))
+    if (o.adapter.empty() && o.schedule.empty() && (o.model == "ref2va" || o.model == "fl2va"))
         o.adapter = reference ? "turbo" : "flex";
     if (o.adapter == "none")
         o.adapter.clear();
@@ -76,10 +76,16 @@ void resolve(Options &o) {
         require(fs::is_regular_file(o.adapter),
                 "missing LoRA: " + o.adapter.string() + " (use --lora none for base weights)");
     auto &p = o.pack;
-    const bool flex = o.adapter.filename().string().starts_with("pika_h3_flex");
+    if (o.schedule.empty())
+        o.schedule = o.adapter.empty()                                           ? "base"
+                     : o.adapter.filename().string().starts_with("pika_h3_flex") ? "flex"
+                                                                                 : "turbo";
+    require(o.schedule == "base" || o.schedule == "flex" || o.schedule == "turbo",
+            "expected --schedule base, flex or turbo");
+    const bool flex = o.schedule == "flex";
     if (!o.steps)
-        o.steps = o.adapter.empty() ? 25 : flex ? 6 : reference ? 4 : 8;
-    p.sampler = o.adapter.empty() ? av::Sampler::euler : av::Sampler::lcm;
+        o.steps = o.schedule == "base" ? 25 : flex ? 6 : reference ? 4 : 8;
+    p.sampler = o.schedule == "base" ? av::Sampler::euler : av::Sampler::lcm;
     p.shift_video = flex ? 12.f : 6.f;
     p.shift_audio = 3.f;
     if (flex && o.steps == 6)
@@ -92,11 +98,12 @@ void resolve(Options &o) {
 int convert_model(int argc, char **argv) {
     fs::path input, output;
     av::W4A4LoadOptions opts;
+    vector<tela::lora::File> adapters;
     for (int i = 2; i < argc; ++i) {
         string key = argv[i];
         if (key == "--help") {
             std::cout << "h3 convert --input PRUNED.safetensors -o VIDEO.safetensors [--act-scales FILE] "
-                         "[--hessians DIR]\n";
+                         "[--hessians DIR] [--fold LORA ...]\n";
             return 0;
         }
         require(i + 1 < argc, "missing value for " + key);
@@ -105,6 +112,8 @@ int convert_model(int argc, char **argv) {
             input = val;
         else if (key == "-o" || key == "--output")
             output = val;
+        else if (key == "--fold")
+            adapters.push_back({val, 1.f, tela::lora::Apply::fold});
         else if (key == "--act-scales")
             opts.act_scales = val;
         else if (key == "--hessians")
@@ -117,6 +126,8 @@ int convert_model(int argc, char **argv) {
     File f(input);
     require(f.tensors.contains("audio_patch_proj.weight"), "expected H3 video DiT");
     require(f.tensors.contains("adaln_t_table"), "run AdaLN preprocessing on the full checkpoint first");
+    require(!f.tensors.contains("blocks.0.attn.qkv_proj.weight_codebook"),
+            "convert from BF16 or INT8, not W4A8");
     if (!output.parent_path().empty())
         fs::create_directories(output.parent_path());
     auto tmp = output;
@@ -124,13 +135,17 @@ int convert_model(int argc, char **argv) {
     require(!fs::exists(tmp), "temporary output already exists");
     try {
         if (f.tensors.contains("blocks.0.attn.qkv_proj.smooth_scale")) {
+            require(adapters.empty() && opts.hessians_dir.empty() && opts.act_scales.empty(),
+                    "NVFP4 is already calibrated. Fold adapters on the BF16 or INT8 source.");
             validate(f);
             fs::copy_file(input, tmp);
         } else {
-            opts.on_calibrate = [](int done, int total, double seconds, std::string_view label) {
-                std::cerr << label << " " << done << "/" << total << " elapsed_s=" << seconds << "\n";
+            opts.on_calibrate = [](int done, int total, double elapsed_ms, std::string_view label) {
+                std::cerr << label << " " << done << "/" << total << " elapsed_ms=" << elapsed_ms << "\n";
             };
-            av::export_self_contained_nvfp4(input, {}, tmp, nullptr, opts);
+            const auto lines = av::linears_for(true);
+            auto stack = tela::lora::open(adapters, lines.all, av::lora_policy());
+            av::export_self_contained_nvfp4(input, stack, tmp, nullptr, opts);
             validate(File(tmp));
         }
         fs::create_hard_link(tmp, output);
