@@ -69,7 +69,11 @@ Options parse(int argc, char **argv) {
             o.frames = seconds * 24;
         } else if (key == "--seed")
             o.seed = number<uint64_t>(value());
-        else if (key == "--silent")
+        else if (key == "--reuse-audio") {
+            require(!o.reuse_audio, "use one --reuse-audio file");
+            o.reuse_audio = true;
+            o.audio.push_back(value());
+        } else if (key == "--silent")
             o.silent = true;
         else if (key == "--profile")
             o.profile = true;
@@ -96,6 +100,7 @@ Options parse(int argc, char **argv) {
     require(o.pictures.size() <= 9 && o.guides.size() <= 3 && o.audio.size() <= 3 &&
                 o.pictures.size() + o.guides.size() + o.audio.size() <= 12,
             "too many references");
+    require(!o.reuse_audio || o.audio.size() == 1, "choose --reuse-audio or audio references");
     require(!o.silent || o.audio.empty(), "--silent conflicts with audio references");
     return o;
 }
@@ -253,7 +258,7 @@ struct Inputs {
                                  360 * stride));
             require(bytes.size() % stride == 0, "bad video stride");
             auto &guide = guides.emplace_back(tela_video{bytes.data(), int(bytes.size() / stride), w, h, 24});
-            if (sound && !o.silent) {
+            if (sound && !o.silent && !o.reuse_audio) {
                 auto &wave = pcm.emplace_back(soundtrack(p));
                 guide.audio = wave.data();
                 guide.audio_samples = wave.size() / 2;
@@ -302,10 +307,12 @@ void save(const Options &o, const av::Decoded &out) {
             require(std::isfinite(s), "non-finite audio");
         audio.send(out.audio.data(), out.audio.size() * sizeof(float));
         require(lseek(audio.fd, 0, SEEK_SET) == 0, "cannot rewind audio");
-        cmd.insert(cmd.end(),
-                   {"-f", "f32le", "-ar", "32000", "-ac", "2", "-i", "pipe:3", "-c:a", "aac", "-b:a", "192k",
-                    "-af", "atempo=" + std::to_string(double(out.frame_count) / o.frames) + ",apad",
-                    "-shortest"});
+        string filters;
+        if (!o.reuse_audio && out.frame_count != o.frames)
+            filters = "atempo=" + std::to_string(double(out.frame_count) / o.frames) + ",";
+        filters += "apad,atrim=end_sample=" + to_string(int64_t(o.frames) * 32000 / 24);
+        cmd.insert(cmd.end(), {"-f", "f32le", "-ar", "32000", "-ac", "2", "-i", "pipe:3", "-c:a", "aac", "-b:a",
+                               "192k", "-af", filters});
     }
     cmd.insert(cmd.end(), {"-c:v", o.nvenc ? "h264_nvenc" : "libx264", "-pix_fmt", "yuv420p", "-preset",
                            o.nvenc ? "p5" : "fast", o.nvenc ? "-cq" : "-crf", "17", "-movflags", "+faststart",
@@ -353,7 +360,8 @@ int run(int argc, char **argv) {
                "  [--models VIDEO_DIR] [--first-frame PNG] [--last-frame PNG] [--ref IMAGE|VIDEO|AUDIO ...]\n"
                "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE] "
                "[--schedule base|flex|turbo]\n"
-               "  [--silent] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] [-o FILE.mp4]\n";
+               "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] "
+               "[-o FILE.mp4]\n";
         return 0;
     }
     signal(SIGPIPE, SIG_IGN);

@@ -92,7 +92,9 @@ void resolve(Options &o) {
         p.knots = {1.f, .972973f, .923077f, .8f, .571429f, .333333f, 0.f};
     else
         p.knots = av::shifted_schedule(o.steps, p.shift_video);
-    p.audio_mode = o.silent ? tela::engine::AudioMode::none : tela::engine::AudioMode::generate;
+    p.audio_mode = o.silent        ? tela::engine::AudioMode::none
+                   : o.reuse_audio ? tela::engine::AudioMode::forced
+                                   : tela::engine::AudioMode::generate;
 }
 
 int convert_model(int argc, char **argv) {

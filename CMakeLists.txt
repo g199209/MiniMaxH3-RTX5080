@@ -98,3 +98,13 @@ if(H3_VIDEO)
     target_compile_options(h3 PRIVATE "-ffile-prefix-map=${tela_SOURCE_DIR}/native=tela")
     target_link_libraries(h3 PRIVATE tela_h3_pipeline)
 endif()
+
+if(H3_VIDEO AND BUILD_TESTING)
+    add_test(NAME video_help COMMAND h3 video --help)
+    add_test(NAME convert_help COMMAND h3 convert --help)
+    add_test(NAME video_invalid_size COMMAND h3 video --size 512x257 --prompt test)
+    add_test(NAME video_invalid_duration COMMAND h3 video --duration 0 --prompt test)
+    add_test(NAME video_invalid_audio COMMAND h3 video --silent --reuse-audio example.wav --prompt test)
+    set_tests_properties(video_invalid_size video_invalid_duration video_invalid_audio
+                         PROPERTIES WILL_FAIL TRUE)
+endif()

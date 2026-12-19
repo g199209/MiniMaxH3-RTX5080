@@ -8,7 +8,7 @@ struct Options {
     string prompt, model, schedule;
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
-    bool silent = false, profile = false, nvenc = true;
+    bool reuse_audio = false, silent = false, profile = false, nvenc = true;
     AttentionMode attention = AttentionMode::Auto;
     tela::engine::PackSettings pack;
 };

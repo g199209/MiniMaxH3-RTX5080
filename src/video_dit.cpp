@@ -75,7 +75,12 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
     int n = layout.rows, m = (n + 127) / 128 * 128, nt = layout.tags.size();
     require(n > nt && n <= 131072 && nt > 0 && r.text.size() == size_t(nt) * 5120,
             "unsupported sequence length or text width");
-    require(r.mask_video.empty() && r.mask_audio.empty(), "unsupported latent mask");
+    const bool locked = o.reuse_audio;
+    require(r.mask_video.empty() && (locked ? (!r.mask_audio.empty() && r.mask_audio.size() == r.audio.size() &&
+                                               std::all_of(r.mask_audio.begin(), r.mask_audio.end(),
+                                                           [](float f) { return f == 0; }))
+                                            : r.mask_audio.empty()),
+            "unsupported latent mask");
     const size_t nv = r.video.size(), na = r.audio.size(), count = nv + na;
     require(nv == size_t(r.video_t) * r.video_h * r.video_w * 24 && na == size_t(r.audio_t) * 64,
             "invalid AV latent geometry");
@@ -135,7 +140,9 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
         if (na)
             gpu(cudaMemcpy(dst.at<float>() + nv, a.data(), na * 4, cudaMemcpyHostToDevice));
     };
-    put(x, r.video, r.audio);
+    // Reused audio is a clean conditioning stream at every diffusion step.
+    // PackSettings stores clean audio in the rescaled sampler domain.
+    put(x, r.video, locked ? r.clean_audio : r.audio);
     const size_t free = available(), reserve = 640 * MiB;
     int capacity =
         free <= reserve ? 0 : std::min<int>(blocks, (free - reserve) / (adapter ? adapted_slot : slot));
@@ -164,7 +171,8 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
         vi.input(rows, video.rows, visual);
         const float sigma_a = av::shift_sigma(sigma, r.shift_video, r.shift_audio);
         if (na) {
-            embed::pack_audio(x.at<float>() + nv, r.audio_t, sigma_a / sigma, rows, nullptr);
+            embed::pack_audio(x.at<float>() + nv, r.audio_t, locked ? 1.f / r.audio_scale : sigma_a / sigma,
+                              rows, nullptr);
             ai.input(rows, audio.rows, sound);
         }
         profile.mark("setup");
@@ -174,7 +182,7 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
         vo.output(visual, video.rows, norm, head + 2 * D * mod.video_t, rows);
         embed::denoise(rows, r.video_t, r.video_h, r.video_w, x.at<float>(), sigma, denoised.at<float>(),
                        nullptr);
-        if (na) {
+        if (na && !locked) {
             ao.output(sound, audio.rows, norm, head + 2 * D * mod.audio_t, rows);
             embed::denoise_audio(rows, r.audio_t, x.at<float>() + nv, sigma, sigma_a, r.audio_scale,
                                  denoised.at<float>() + nv, nullptr);
@@ -183,7 +191,7 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
         if (coef.c_eps)
             put(noise, r.step_noise_video.at(step), r.step_noise_audio.at(step));
         av::steps::linear(x.at<float>(), denoised.at<float>(), nullptr, nullptr,
-                          coef.c_eps ? noise.at<float>() : nullptr, count, coef, nullptr);
+                          coef.c_eps ? noise.at<float>() : nullptr, locked ? nv : count, coef, nullptr);
         gpu(cudaDeviceSynchronize());
         std::cerr << "step=" << step + 1 << " step_ms=" << tick.ms() << "\n";
         profile.report();
