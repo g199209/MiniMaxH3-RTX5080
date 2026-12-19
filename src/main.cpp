@@ -1,0 +1,123 @@
+#include "h3.hpp"
+#include <charconv>
+#include <iomanip>
+#include <png.h>
+#include <random>
+#include <sstream>
+namespace {
+template <class T> T number(std::string_view v) {
+    T n;
+    auto [ptr, err] = std::from_chars(v.data(), v.data() + v.size(), n);
+    require(err == std::errc{} && ptr == v.data() + v.size(), "invalid integer: " + string(v));
+    return n;
+}
+Options parse(int argc, char **argv) {
+    Options o;
+    o.models = getenv("H3_MODELS") ? getenv("H3_MODELS") : "models";
+    o.seed = std::mt19937_64(std::random_device{}())();
+    for (int i = 1; i < argc; i++) {
+        string arg = argv[i];
+        auto value = [&]() {
+            require(++i < argc, "missing value for " + arg);
+            return string(argv[i]);
+        };
+        if (i == 1 && arg == "generate")
+            continue;
+        if (arg == "--models")
+            o.models = value();
+        else if (arg == "--prompt")
+            o.prompt = value();
+        else if (arg == "--seed")
+            o.seed = number<uint64_t>(value());
+        else if (arg == "--count")
+            o.count = number<int>(value());
+        else if (arg == "--ref")
+            o.refs.emplace_back(value());
+        else if (arg == "-o" || arg == "--output")
+            o.out = value();
+        else if (arg == "--profile")
+            o.profile = true;
+        else if (arg == "--size") {
+            string v = value();
+            auto pos = v.find('x');
+            require(pos != string::npos, "expected WIDTHxHEIGHT");
+            o.width = number<int>(v.substr(0, pos));
+            o.height = number<int>(v.substr(pos + 1));
+        } else
+            throw std::runtime_error("unknown argument " + arg);
+    }
+    require(!o.prompt.empty(), "--prompt is required");
+    require(o.count > 0, "--count must be positive");
+    require(o.width >= 256 && o.height >= 256 && o.width % 32 == 0 && o.height % 32 == 0 &&
+                int64_t(o.width) * o.height <= 16777216,
+            "size must be multiples of 32, at least 256 per axis and at most 16 Mi pixels");
+    if (o.out.empty())
+        o.out = o.count == 1 ? "output.png" : "outputs";
+    if (o.count == 1)
+        require(o.out.extension() == ".png", "expected PNG output path");
+    else
+        require(o.out.extension() != ".png", "use an output directory with --count > 1");
+    return o;
+}
+void save(const Image &img, const fs::path &p) {
+    png_image out{};
+    out.version = PNG_IMAGE_VERSION;
+    out.width = img.w;
+    out.height = img.h;
+    out.format = PNG_FORMAT_RGB;
+    out.flags = PNG_IMAGE_FLAG_FAST;
+    if (!png_image_write_to_file(&out, p.c_str(), 0, img.rgb.data(), 0, nullptr))
+        throw std::runtime_error(out.message);
+}
+} // namespace
+Image read_image(const fs::path &);
+int main(int argc, char **argv) try {
+    if (argc == 1 || std::string_view(argv[1]) == "--help" || (argc == 3 && string(argv[2]) == "--help")) {
+        std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size 1920x1088]\n"
+                     "            [--seed UINT64] [--count N] [--profile] [-o FILE.png | DIR]\n";
+        return 0;
+    }
+    Timer wall, stage;
+    auto o = parse(argc, argv);
+    fs::path dir = o.count == 1 ? o.out.parent_path() : o.out;
+    if (!dir.empty())
+        fs::create_directories(dir);
+    vector<fs::path> paths;
+    for (int i = 0; i < o.count; i++) {
+        std::ostringstream name;
+        name << "h3-" << std::setw(4) << std::setfill('0') << i + 1 << "-" << o.seed + i << ".png";
+        auto path = o.count == 1 ? o.out : dir / name.str();
+        require(!fs::exists(path), "output exists: " + path.string());
+        paths.push_back(path);
+    }
+    cudaDeviceProp props{};
+    gpu(cudaGetDeviceProperties(&props, 0));
+    require(props.major == 12 && props.minor == 0, "this build requires SM120");
+    std::cerr << props.name << " size=" << o.width << "x" << o.height << " count=" << o.count
+              << " seed=" << o.seed << "\n";
+    vector<Image> images;
+    for (auto &p : o.refs)
+        images.push_back(read_image(p));
+    File vae(o.models / "minimax_h3_image_vae_fp16.safetensors");
+    auto prompt = tokenize(o, images);
+    stage.log("init");
+    Conditioning cond{encode_text(o, prompt, images), prompt.tags, {}};
+    stage.log("text");
+    for (auto &i : images)
+        cond.refs.push_back(encode_image(vae, i));
+    stage.log("reference");
+    auto latents = generate(o, cond, images);
+    stage.log("dit_total");
+    for (int i = 0; i < o.count; i++) {
+        auto img = decode(vae, latents[i], o.width, o.height);
+        stage.log("decode");
+        save(img, paths[i]);
+        stage.log("write");
+        std::cout << paths[i].string() << " seed=" << o.seed + i << std::endl;
+    }
+    std::cerr << "total_ms=" << wall.ms() << " ms_per_image=" << wall.ms() / o.count << "\n";
+    return 0;
+} catch (const std::exception &e) {
+    std::cerr << "h3: " << e.what() << '\n';
+    return 1;
+}
