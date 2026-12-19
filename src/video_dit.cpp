@@ -64,7 +64,8 @@ size_t available() {
 }
 } // namespace
 
-tela::model::Result sample(const Options &o, const tela::model::Request &r) {
+tela::model::Result sample(const Options &o, const tela::model::Request &r,
+                           const std::function<void()> &start_decode_prep) {
     Timer timer;
     File file(o.checkpoint);
     validate(file);
@@ -150,6 +151,7 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
     LayerStore store(file, capacity, o.attention, prefetch, adapter.get(), true);
     std::cerr << "resident=" << blocks - store.streamed << "/50\n";
     timer.log("video_load");
+    start_decode_prep();
     Profile profile{o.profile};
     Timer sampling;
     auto *rows = projected.at<float>();

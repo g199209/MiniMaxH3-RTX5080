@@ -416,7 +416,13 @@ int run(int argc, char **argv) {
     arena.release();
     auto request = av::pack(e, in, o.pack);
     stage.log("pack");
-    auto result = sample(o, request);
+    // Keep decoder reads off the DiT loading path. The guard drains pending
+    // CPU work on error, and decode consumes the prefetched weights on success.
+    av::Codecs::PrefetchGuard decoders;
+    auto result = sample(o, request, [&] {
+        constexpr std::array stages{av::Stage::video_dec, av::Stage::audio_dec};
+        decoders = codecs.prefetch(std::span(stages).first(o.silent || o.reuse_audio ? 1 : 2));
+    });
     stage.log("sample");
     auto out = codecs.decode(result, request, in, g, arena, nullptr, o.pack.audio_mode);
     codecs.finish_decode();

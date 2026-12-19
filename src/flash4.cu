@@ -118,12 +118,16 @@ __global__ void __launch_bounds__(128, 4)
         }
         constexpr float scale = 1.44269504089f * 0.08838834765f;
         float next0 = fmaxf(m0, fmax4(x0) * scale), next1 = fmaxf(m1, fmax4(x1) * scale);
-        float corr0 = exp2f(m0 - next0), corr1 = exp2f(m1 - next1);
-        l0 *= corr0;
-        l1 *= corr1;
+        // All 16 rows in the warp can keep their accumulators unchanged
+        // when this key tile did not raise any running softmax maximum.
+        if (__any_sync(0xffffffff, next0 > m0 || next1 > m1)) {
+            float corr0 = exp2f(m0 - next0), corr1 = exp2f(m1 - next1);
+            l0 *= corr0;
+            l1 *= corr1;
 #pragma unroll
-        for (int j = 0; j < 16; j++)
-            adjust(o[j], corr0, corr1);
+            for (int j = 0; j < 16; j++)
+                adjust(o[j], corr0, corr1);
+        }
         m0 = next0;
         m1 = next1;
 #pragma unroll
