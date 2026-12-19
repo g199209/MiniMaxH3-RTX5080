@@ -107,9 +107,78 @@ __global__ void pack_scales(unsigned char *out, const unsigned char *in, int n, 
     if (i < n)
         out[sfindex(i / cols, i % cols, cols)] = in[i];
 }
-template <bool gated>
-__global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smooth, int n, int cols, B *raw) {
+// A warp covers a 16x32 subtile of the head. Producer and consumer
+// have different lane layouts, so exchange the FP32 residual in shared memory.
+__device__ unsigned rank_word(const B *p, int row, int slice) {
+    return ((const unsigned *)p)[16 * row + slice * 4 + threadIdx.x % 4];
+}
+__device__ void head_correction(float *tile, const B *low, const B *up, int rows) {
+    int row = (threadIdx.x / 4) % 8;
+    int warp = threadIdx.x / 32;
+    int r = blockIdx.y * 16 + row;
+    unsigned a[2][4];
+#pragma unroll
+    for (int k = 0; k < 4; k++) {
+        a[k / 2][(k % 2) * 2] = rank_word(low, min(rows - 1, r), k);
+        a[k / 2][(k % 2) * 2 + 1] = rank_word(low, min(rows - 1, r + 8), k);
+    }
+#pragma unroll
+    for (int sub = 0; sub < 4; sub++) {
+        int col = warp * 32 + sub * 8;
+        float accum[4] = {};
+#pragma unroll
+        for (int k = 0; k < 2; k++) {
+            unsigned b0 = rank_word(up, col + row, k * 2);
+            unsigned b1 = rank_word(up, col + row, k * 2 + 1);
+            asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                         "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                         : "+f"(accum[0]), "+f"(accum[1]), "+f"(accum[2]), "+f"(accum[3])
+                         : "r"(a[k][0]), "r"(a[k][1]), "r"(a[k][2]), "r"(a[k][3]), "r"(b0), "r"(b1));
+        }
+        int offset = row * 128 + (col ^ (row * 8)) + (threadIdx.x % 4) * 2;
+        *reinterpret_cast<float2 *>(tile + offset) = make_float2(accum[0], accum[1]);
+        *reinterpret_cast<float2 *>(tile + offset + 8 * 128) = make_float2(accum[2], accum[3]);
+    }
+}
+
+__global__ void gated_skip(B *hidden, const B *delta, Mod mod, Correction branch, int n) {
+    __shared__ float corr[16 * 128];
+    head_correction(corr, branch.low, branch.up + blockIdx.x * 128 * 32, n);
+    __syncthreads();
+    constexpr int d = 5376;
+    int row = threadIdx.x / 8;
+    int r = blockIdx.y * 16 + row;
+    if (r >= n)
+        return;
+    auto gate = mod.ada + mod.tags[r] * 6 * d;
+#pragma unroll
+    for (int half = 0; half < 2; half++) {
+        int c = 16 * (threadIdx.x % 8) + 8 * half;
+        int col = blockIdx.x * 128 + c;
+        int i = r * d + col;
+        uint4 u = *(const uint4 *)(delta + i), v = *(const uint4 *)(hidden + i);
+#pragma unroll
+        for (int j = 0; j < 8; j++) {
+            float a = float(((B *)&u)[j]) + corr[row * 128 + (c ^ (row % 8 * 8)) + j];
+            ((B *)&v)[j] = fmaf(float(B(a)), gate[col + j], float(((B *)&v)[j]));
+        }
+        *(uint4 *)(hidden + i) = v;
+    }
+}
+
+template <bool gated, bool correct = false>
+__global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smooth, int n, int cols, B *raw,
+                      Correction extra = {}) {
+    __shared__ float corr[correct ? 4096 : 1];
     int i = blockIdx.x * 256 + threadIdx.x;
+    int row = threadIdx.x / 8;
+    if constexpr (correct) {
+        auto weight = extra.up + blockIdx.x * 128 * 32;
+        head_correction(corr, extra.low, weight, n / cols);
+        head_correction(corr + 2048, extra.low, weight + cols * 16 * 32, n / cols);
+        __syncthreads();
+        i = (blockIdx.y * 16 + row) * cols + blockIdx.x * 8 + threadIdx.x % 8;
+    }
     if (i >= n)
         return;
     int c = i % cols;
@@ -125,6 +194,11 @@ __global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smo
     float v[16], peak = 0;
 #pragma unroll
     for (int j = 0; j < 16; j++) {
+        if constexpr (correct) {
+            int ix = row * 128 + ((threadIdx.x % 8 * 16 + j) ^ ((row % 8) * 8));
+            vals[j] = float(vals[j]) + corr[ix];
+            up[j] = float(up[j]) + corr[2048 + ix];
+        }
         float a = vals[j];
         if constexpr (gated) {
             vals[j] = a * float(up[j]) / (1.f + __expf(-a));
@@ -172,7 +246,12 @@ void swizzle(void *y, const void *x, int n, int k) {
     pack_scales<<<(n * k / 16 + 255) / 256, 256>>>((unsigned char *)y, (const unsigned char *)x, n * k / 16,
                                                    k / 16);
 }
-void quant(void *out, void *sc, const B *x, const B *s, int m, int k, B *raw) {
+void quant(void *out, void *sc, const B *x, const B *s, int m, int k, B *raw, Correction extra) {
+    if (extra.low) {
+        pack4<true, true><<<dim3(k / 128, (m + 15) / 16), 128>>>((uint64_t *)out, (unsigned char *)sc, x, s,
+                                                                 m * k / 16, k / 16, raw, extra);
+        return;
+    }
     int blocks = (m * k / 16 + 255) / 256;
     if (raw)
         pack4<true><<<blocks, 256>>>((uint64_t *)out, (unsigned char *)sc, x, s, m * k / 16, k / 16, raw);
@@ -217,38 +296,48 @@ void expand(B *out, const FP4 &f) {
                                             (const unsigned char *)f.scales, f.smooth, f.k, f.k * f.n, f.alpha);
 }
 namespace {
-// One warp owns a 128-d head. The first 96 components of the vector form
-// 48 complex pairs, the remaining 32 pass through the rotation unchanged.
-__global__ void prepare8(unsigned *dst, const B *src, const B *qn, const B *kn, const float2 *rope, int n) {
-    int warp = blockIdx.x * 4 + threadIdx.x / 32, lane = threadIdx.x % 32;
-    int row = warp / 168, which = warp / 56 % 3, h = warp % 56;
-    if (row >= n)
-        return;
-    uint2 raw = ((const uint2 *)src)[warp * 32 + lane];
-    auto data = (B *)&raw;
-    float v[4];
+__global__ void prepare8(unsigned *dst, const B *src, const B *qn, const B *kn, const float2 *rope, int n,
+                         const B *low, const B *up) {
+    __shared__ float corr[16 * 128];
+    int lane = threadIdx.x % 32, which = blockIdx.x / 56, h = blockIdx.x % 56;
+    if (low) {
+        head_correction(corr, low, up + blockIdx.x * 128 * 32, n);
+        __syncthreads();
+    }
 #pragma unroll
-    for (int j = 0; j < 4; j++)
-        v[j] = data[j];
-    if (which != 2) {
-        float ss = 0;
+    for (int group = 0; group < 4; group++) {
+        int local = group * 4 + threadIdx.x / 32;
+        int row = blockIdx.y * 16 + local;
+        if (row >= n)
+            return;
+        uint2 raw = ((const uint2 *)src)[(row * 168 + blockIdx.x) * 32 + lane];
+        float4 err =
+            low ? *reinterpret_cast<float4 *>(corr + local * 128 + (lane * 4 ^ ((local % 8) * 8))) : float4{};
+        float v[4];
 #pragma unroll
         for (int j = 0; j < 4; j++)
-            ss += v[j] * v[j];
-        float scale = rsqrtf(sum32(ss) * (1.f / 128) + 1e-5f);
-        uint2 coeff = ((const uint2 *)(which ? kn : qn))[lane];
+            v[j] = float(B(float(((B *)&raw)[j]) + ((float *)&err)[j]));
+        if (which != 2) {
+            float ss = 0;
 #pragma unroll
-        for (int j = 0; j < 4; j++) {
-            float a = v[j] * scale * float(((B *)&coeff)[j]);
-            float other = __shfl_sync(0xffffffff, a, lane < 12 ? lane + 12 : lane - 12);
-            if (lane < 24) {
-                auto z = rope[row * 48 + lane % 12 * 4 + j];
-                a = a * z.x + (lane < 12 ? -other : other) * z.y;
+            for (int j = 0; j < 4; j++)
+                ss += v[j] * v[j];
+            float scale = rsqrtf(sum32(ss) * (1.f / 128) + 1e-5f);
+            uint2 coeff = ((const uint2 *)(which ? kn : qn))[lane];
+#pragma unroll
+            for (int j = 0; j < 4; j++) {
+                float a = v[j] * scale * float(((B *)&coeff)[j]);
+                float other = __shfl_sync(0xffffffff, a, lane < 12 ? lane + 12 : lane - 12);
+                if (lane < 24) {
+                    auto z = rope[row * 48 + lane % 12 * 4 + j];
+                    a = a * z.x + (lane < 12 ? -other : other) * z.y;
+                }
+                v[j] = a;
             }
-            v[j] = a;
         }
+        dst[((which * n + row) * 56 + h) * 32 + lane] =
+            __nv_fp8x4_e4m3(make_float4(v[0], v[1], v[2], v[3])).__x;
     }
-    dst[((which * n + row) * 56 + h) * 32 + lane] = __nv_fp8x4_e4m3(make_float4(v[0], v[1], v[2], v[3])).__x;
 }
 __global__ void widen8(B *out, const __nv_fp8x4_e4m3 *in, int count) {
     int i = blockIdx.x * 256 + threadIdx.x;
@@ -265,10 +354,14 @@ __global__ void widen8(B *out, const __nv_fp8x4_e4m3 *in, int count) {
 }
 } // namespace
 void attn8(void *, void *, void *, void *, int);
-void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n) {
+void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n, Correction extra) {
     auto *p = (unsigned char *)buf;
-    prepare8<<<n * 42, 128>>>((unsigned *)p, src, qn, kn, r, n);
+    prepare8<<<dim3(168, (n + 15) / 16), 128>>>((unsigned *)p, src, qn, kn, r, n, extra.low, extra.up);
     int size = n * 7168;
     attn8(p, p + size, p + 2 * size, src, n);
     widen8<<<size / 1024, 256>>>(out, (const __nv_fp8x4_e4m3 *)src, size / 4);
+}
+
+void skip(B *x, const B *y, Mod mod, Correction branch, int n) {
+    gated_skip<<<dim3(5376 / 128, (n + 15) / 16), 128>>>(x, y, mod, branch, n);
 }

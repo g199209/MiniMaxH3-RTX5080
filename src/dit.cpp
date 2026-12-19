@@ -89,20 +89,20 @@ struct Layer {
         project_ada(table, adaWeight, adaBias, curve, 3, step);
         norm(w.b, w.x, norm1, n, D, 1e-5, {table, tags});
         prof.mark("norm");
-        q.run(w.a, w.b, n, w.scratch.ptr);
+        auto corr = q.run(w.a, w.b, n, w.scratch.ptr, nullptr, w.c);
         prof.mark("qkv");
-        w.attend(n, qn, kn, r);
+        dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr);
         prof.mark("attn");
-        o.run(w.b, w.c, n, w.scratch.ptr);
+        auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a);
         prof.mark("out");
-        add(w.x, w.b, n, D, {table + 2 * D, tags});
+        skip(w.x, w.b, {table + 2 * D, tags}, proj, n);
         norm(w.b, w.x, norm2, n, D, 1e-5, {table + 3 * D, tags});
         prof.mark("norm");
-        fc1.run(w.a, w.b, n, w.scratch.ptr);
+        auto ff = fc1.run(w.a, w.b, n, w.scratch.ptr, nullptr, w.c);
         prof.mark("fc1");
-        fc2.run(w.a, w.a, n, w.scratch.ptr, w.b);
+        auto residual = fc2.run(w.a, w.a, n, w.scratch.ptr, w.b, w.c, ff);
         prof.mark("fc2");
-        add(w.x, w.a, n, D, {table + 5 * D, tags});
+        skip(w.x, w.a, {table + 5 * D, tags}, residual, n);
         prof.mark("residual");
     }
 };

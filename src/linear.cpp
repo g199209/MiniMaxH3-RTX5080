@@ -145,14 +145,18 @@ FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out)
             smooth = w.b(p + ".pre_quant_scale", k);
     }
 }
-void FP4::run(B *dst, const B *src, int m, void *scratch, B *activated) const {
+Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B *defer,
+                    Correction extra) const {
     int aligned = (m + 127) / 128 * 128;
     auto sf = (char *)scratch + size_t(aligned) * k / 2;
-    quant(scratch, sf, src, smooth, m, k, activated);
+    quant(scratch, sf, src, smooth, m, k, activated, extra);
     ctx().multiply(dst, scratch, sf, m, *this);
     if (down) {
-        B *tmp = (B *)scratch;
+        B *tmp = defer ? defer : (B *)scratch;
         gemm(tmp, activated ? activated : src, down, m, 32, k);
+        if (defer)
+            return {tmp, up};
         gemm(dst, tmp, up, m, n, 32, 1);
     }
+    return {};
 }

@@ -103,7 +103,12 @@ void qkv(B *out, const B *x, const B *qn, const B *kn, const float2 *rope, int n
 void attention(void *, void *, void *, void *, int, int, int, int, int, bool);
 void convert(B *out, const void *in, int n, bool half);
 void swizzle(void *out, const void *in, int n, int k);
-void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, B *activated);
+struct Correction {
+    const B *low = nullptr;
+    const B *up = nullptr;
+};
+void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, B *activated,
+           Correction extra = {});
 void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta = 0);
 void linear(Weights &, const string &, B *out, const B *x, int m, int n, int k, bool has_bias = false);
 struct FP4 {
@@ -112,7 +117,8 @@ struct FP4 {
     float alpha;
     B *smooth = nullptr, *up = nullptr, *down = nullptr;
     FP4(Weights &, const string &, int k, int n, bool dit);
-    void run(B *dst, const B *src, int rows, void *scratch, B *activated = nullptr) const;
+    Correction run(B *dst, const B *src, int rows, void *scratch, B *activated = nullptr, B *defer = nullptr,
+                   Correction extra = {}) const;
 };
 struct Image {
     int w, h;
@@ -159,6 +165,7 @@ void project_ada(float *, const void *, const B *, const float *, int, int);
 void expand(B *, const FP4 &);
 
 void transfer(void *, const char *, size_t);
-void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int);
+void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int, Correction extra = {});
 Image read_image(const fs::path &);
 vector<float> initial_noise(int, int, uint64_t, bool);
+void skip(B *, const B *, Mod, Correction, int);

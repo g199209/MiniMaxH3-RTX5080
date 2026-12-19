@@ -67,6 +67,45 @@ void test_dit_attention() {
     for (int j = 0; j < rows * a; j++)
         near(y[j], float((j / d) % 4) * .25f, .04f);
 }
+// A nonzero rank-32 correction, partial last tile and nonconstant gains
+// exercise the same MMA lane exchange used by the 4K transformer.
+void test_correction() {
+    constexpr int rows = 19, d = 5376, ff = 256;
+    auto pattern = [](int n, int salt) {
+        vector<B> v(n);
+        for (int i = 0; i < n; i++)
+            v[i] = float((i * salt + i / 19) % 17 - 8) / 16;
+        return v;
+    };
+    auto low = upload(pattern(rows * 32, 7)), up = upload(pattern(d * 32, 3));
+    Correction c{low.at(), up.at()};
+    auto x = upload(pattern(rows * d, 13)), y = upload(pattern(rows * d, 11));
+    auto raw = upload(pattern(rows * d, 11)), ref = upload(pattern(rows * d, 13));
+    vector<float> table(6 * d);
+    for (int i = 0; i < d; i++)
+        table[i] = (i % 7 - 3) * .25f;
+    auto a = upload(table), tags = upload(vector<int>(rows, 0));
+    Mod mod{a.at<float>(), tags.at<int>()};
+    gemm(raw.at(), low.at(), up.at(), rows, d, 32, 1);
+    add(ref.at(), raw.at(), rows, d, mod);
+    skip(x.at(), y.at(), mod, c, rows);
+    auto expected = download(ref.at(), rows * d), actual = download(x.at(), rows * d);
+    for (int j = 0; j < rows * d; j++)
+        near(actual[j], expected[j], 0);
+
+    auto input = upload(pattern(rows * ff * 2, 9)), corrected = upload(pattern(rows * ff * 2, 9));
+    gemm(corrected.at(), low.at(), up.at(), rows, 2 * ff, 32, 1);
+    auto scale = upload(vector<B>(ff, B(1.f)));
+    Buffer u(MiB), v(MiB), act(MiB), want(MiB);
+    gpu(cudaMemset(u.ptr, 0, u.bytes));
+    gpu(cudaMemset(v.ptr, 0, v.bytes));
+    quant(u.ptr, u.at<unsigned char>(65536), input.at(), scale.at(), rows, ff, act.at(), c);
+    quant(v.ptr, v.at<unsigned char>(65536), corrected.at(), scale.at(), rows, ff, want.at());
+    require(download(u.at<unsigned>(), 20000) == download(v.at<unsigned>(), 20000), "SwiGLU FP4 mismatch");
+    require(download(act.at<unsigned>(), rows * ff / 2) == download(want.at<unsigned>(), rows * ff / 2),
+            "SwiGLU BF16 mismatch");
+}
+
 void test_nvfp4() {
     // Synthetic unit-scale matrices distinguish the two 4-bit storage orders.
     constexpr int n = 128, k = 128, m = 17;
@@ -135,6 +174,7 @@ void test_tiles() {
 int main() {
     test_noise();
     test_tiles();
+    test_correction();
     test_decoder_heads();
     test_sdpa();
     test_dit_attention();
