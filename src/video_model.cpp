@@ -48,9 +48,9 @@ void validate(const File &file) {
 }
 
 void resolve(Options &o) {
-    bool reference = !o.pictures.empty() || !o.guides.empty() || !o.audio.empty();
+    const bool reference = !o.pictures.empty() || !o.guides.empty() || !o.audio.empty();
     if (o.model.empty())
-        o.model = reference ? "ref2va" : "fl2va";
+        o.model = "sulphur-3-ref2va";
     const std::map<string, string> names = {{"fl2va", "minimax-h3-fl2va-nvfp4"},
                                             {"ref2va", "minimax-h3-ref2va-nvfp4"},
                                             {"singularity", "minimax-h3-singularity-v1.3-ref2va-nvfp4"},
@@ -64,20 +64,26 @@ void resolve(Options &o) {
     require(fs::is_regular_file(o.checkpoint), "missing video checkpoint: " + o.checkpoint.string());
     if (o.model == "fl2va" || o.model == "sulphur-3")
         require(!reference, "use a reference-capable checkpoint for --ref");
-    if (o.model == "ref2va" || o.model == "sulphur-3-ref2va")
+    if (o.model == "ref2va")
         require(reference, "Ref2VA needs a reference");
-    if (o.adapter.empty() && o.schedule.empty() && (o.model == "ref2va" || o.model == "fl2va"))
-        o.adapter = reference ? "turbo" : "flex";
+    // Sulphur's Ref2VA checkpoint uses the same adapters for text and endpoint conditioning.
+    const bool ref_adapter = reference || o.model == "sulphur-3-ref2va";
+    if (o.adapter.empty() && o.schedule.empty()) {
+        if (o.fast_preview || o.model == "ref2va")
+            o.adapter = "turbo";
+        else if (o.model == "sulphur-3-ref2va" || o.model == "fl2va")
+            o.adapter = "flex";
+    }
     if (o.adapter == "none")
         o.adapter.clear();
     if (o.adapter == "turbo")
         o.adapter = o.root / "loras" /
-                    (reference ? "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
-                               : "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors");
+                    (ref_adapter ? "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
+                                 : "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors");
     if (o.adapter == "flex")
-        o.adapter =
-            o.root / "loras" /
-            (reference ? "pika_h3_flex_ref2va_v1_bf16.safetensors" : "pika_h3_flex_fl2va_v1_bf16.safetensors");
+        o.adapter = o.root / "loras" /
+                    (ref_adapter ? "pika_h3_flex_ref2va_v1_bf16.safetensors"
+                                 : "pika_h3_flex_fl2va_v1_bf16.safetensors");
     if (!o.adapter.empty())
         require(fs::is_regular_file(o.adapter),
                 "missing LoRA: " + o.adapter.string() + " (use --lora none for base weights)");
@@ -89,8 +95,12 @@ void resolve(Options &o) {
     require(o.schedule == "base" || o.schedule == "flex" || o.schedule == "turbo",
             "expected --schedule base, flex or turbo");
     const bool flex = o.schedule == "flex";
-    if (!o.steps)
-        o.steps = o.schedule == "base" ? 25 : flex ? 6 : reference ? 4 : 8;
+    if (!o.steps) {
+        if (o.schedule == "turbo")
+            o.steps = o.fast_preview ? 2 : ref_adapter ? 4 : 8;
+        else
+            o.steps = flex ? 6 : 25;
+    }
     p.sampler = o.schedule == "base" ? av::Sampler::euler : av::Sampler::lcm;
     p.shift_video = flex ? 12.f : 6.f;
     p.shift_audio = 3.f;

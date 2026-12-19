@@ -3,6 +3,7 @@ import argparse
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 
@@ -12,11 +13,11 @@ def probe(path):
     return {s["codec_type"]: s for s in json.loads(result)["streams"]}
 
 
-def check(path, silent):
+def check(path, silent, size):
     streams = probe(path)
     video = streams["video"]
     if (video["width"], video["height"], video["r_frame_rate"], video["nb_frames"]) != (
-            640, 384, "24/1", "48"):
+            *size, "24/1", "48"):
         raise ValueError(f"Unexpected video stream in {path}")
     if silent != ("audio" not in streams):
         raise ValueError(f"Unexpected audio mode in {path}")
@@ -28,14 +29,23 @@ def check(path, silent):
 
 
 def test(args, folder):
-    def render(name, prompt, *options):
+    def render(name, prompt, *options, size=(640, 384), schedule="flex", steps=6):
         output = folder / f"{name}.mp4"
-        command = [args.binary, "video", "--seed", "2026", "--size", "640x384",
+        command = [args.binary, "video", "--seed", "2026",
                    "--duration", "2", "--prompt", prompt, "-o", output, *options]
+        if size:
+            command[2:2] = ["--size", f"{size[0]}x{size[1]}"]
         if args.models:
             command += ["--models", args.models]
-        subprocess.run(command, check=True)
-        check(output, "--silent" in options)
+        result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
+        sys.stderr.write(result.stderr)
+        result.check_returncode()
+        adapter = "pika_h3_flex_ref2va_" if schedule == "flex" else "minimax_h3_ref2v_turbo_"
+        for expected in ('model="sulphur-3-ref2va-nvfp4.safetensors"', f'adapter="{adapter}',
+                         f"schedule={schedule} steps={steps} "):
+            if expected not in result.stderr:
+                raise ValueError(f"Missing {expected} in {name}")
+        check(output, "--silent" in options, size or (448, 256))
         return output
 
     motion = "A kingfisher on a branch looks around and sings. A stream bubbles nearby."
@@ -51,6 +61,9 @@ def test(args, folder):
     render("end", motion, "--last-frame", last, "--silent")
     render("both", motion, "--first-frame", first, "--last-frame", last)
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
+    render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2)
+    render("override", motion, "--steps", "4", "--fast-preview", "--lora", "flex",
+           "--silent", size=(256, 448), steps=4)
 
 
 if __name__ == "__main__":

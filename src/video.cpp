@@ -22,7 +22,7 @@ Options parse(int argc, char **argv) {
     Options o;
     o.root = (getenv("H3_MODELS") ? fs::path(getenv("H3_MODELS")) : fs::path("models")) / "video";
     o.seed = std::mt19937_64(std::random_device{}())();
-    o.output = "output.mp4";
+    bool size_given = false, attention_given = false;
     for (int i = 2; i < argc; ++i) {
         string key = argv[i];
         auto value = [&] {
@@ -35,6 +35,8 @@ Options parse(int argc, char **argv) {
             o.model = value();
         else if (key == "--prompt")
             o.prompt = value();
+        else if (key == "--fast-preview")
+            o.fast_preview = true;
         else if (key == "--first-frame")
             o.first = value();
         else if (key == "--last-frame")
@@ -58,6 +60,7 @@ Options parse(int argc, char **argv) {
             o.steps = number<int>(value());
             require(o.steps >= 1 && o.steps <= 100, "steps must be 1..100");
         } else if (key == "--size") {
+            size_given = true;
             auto size = value();
             auto x = size.find('x');
             require(x != string::npos, "--size expects WxH");
@@ -78,6 +81,7 @@ Options parse(int argc, char **argv) {
         else if (key == "--profile")
             o.profile = true;
         else if (key == "--attention") {
+            attention_given = true;
             string mode = value();
             require(mode == "fp4" || mode == "fp8" || mode == "auto", "expected auto, fp4 or fp8");
             o.attention = mode == "fp4"   ? AttentionMode::FP4
@@ -92,6 +96,16 @@ Options parse(int argc, char **argv) {
         else
             throw std::runtime_error("unknown video option " + key);
     }
+    if (o.fast_preview) {
+        if (!size_given) {
+            o.width = 448;
+            o.height = 256;
+        }
+        if (!attention_given)
+            o.attention = AttentionMode::FP4;
+    }
+    if (o.output.empty())
+        o.output = o.fast_preview ? "preview.mp4" : "output.mp4";
     require(!o.prompt.empty(), "--prompt is required");
     require(o.output.extension() == ".mp4" && !fs::exists(o.output), "expected a new MP4 output path");
     require(o.width >= 256 && o.height >= 256 && o.width % 32 == 0 && o.height % 32 == 0 &&
@@ -355,13 +369,16 @@ av::CodecPaths paths(const Options &o) {
 int run(int argc, char **argv) {
     if (argc == 2 || string(argv[2]) == "--help") {
         std::cout
-            << "h3 video --prompt TEXT [--model "
+            << "h3 video --prompt TEXT [--fast-preview] [--model "
                "fl2va|ref2va|singularity|singularity-v2|sulphur-3|sulphur-3-ref2va|FILE]\n"
                "  [--models VIDEO_DIR] [--first-frame PNG] [--last-frame PNG] [--ref IMAGE|VIDEO|AUDIO ...]\n"
                "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE] "
                "[--schedule base|flex|turbo]\n"
                "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] "
-               "[-o FILE.mp4]\n";
+               "[-o FILE.mp4]\n"
+               "Default: sulphur-3-ref2va, Flex 6 steps, 1344x768, 5 s at 24 fps, output.mp4\n"
+               "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
+               "Explicit options override preset defaults. Duration and audio are unchanged.\n";
         return 0;
     }
     signal(SIGPIPE, SIG_IGN);

@@ -2,6 +2,21 @@
 
 ## Video inference
 
+### Sulphur-3 Ref2VA presets
+
+Each run started a new CLI process on the 16 GB RTX 5080 under WSL2. Both clips used the same fox reference, prompt and seed (2026), with 120 frames at 24 FPS and stereo audio. Times in seconds include model loading and MP4 output in the wall column.
+
+| Preset | Size | LoRA | Steps | Attention | Rows | Qwen | DiT load | Denoise | Decode | Wall |
+|---|---|---|---:|---|---:|---:|---:|---:|---:|---:|
+| Default | 1344×768 | Pika Flex | 6 | auto | 39932 | 3.81 | 3.43 | 58.90 | 7.58 | 75.99 |
+| `--fast-preview` | 448×256 | Turbo | 2 | fp4 | 4988 | 3.84 | 2.54 | 1.18 | 2.34 | 11.87 |
+
+The preview was 6.4× faster. Both clips showed the fox walking right and turning toward the camera, with a different opening pose. A text-only kingfisher preview took 10.22 s.
+
+In a separate silent sweep at 448×256 with the same fox, Turbo at 1, 2, 3 and 4 steps took 0.60, 1.18, 1.75 and 2.35 s of denoising respectively (11.91, 12.12, 12.22 and 13.38 s wall). One step blurred the moving legs. Two steps kept the action readable. At this size Qwen and DiT loading dominate wall time, so filesystem cache state can outweigh a one-step difference.
+
+### MiniMax FL2VA and Ref2VA
+
 Each row measures one fresh CLI process at 1344×768, 24 FPS on the 16 GB RTX 5080 under WSL2. Wall time includes loading weights, decoding video and stereo audio, H.264 NVENC, AAC and MP4 muxing. Stage times are in seconds. The table uses seed 2026, profiling enabled and a warm or partially warm filesystem cache. Input and adapter choice affect the number of model evaluations. Flex uses six LCM steps, Turbo uses four.
 
 | Task | Clip (s) | Attention | Tokens | Resident blocks | Qwen | Denoise | Decode | Wall |
@@ -18,7 +33,7 @@ The five-second reference runs used the same fox image and prompt. FP4 cut denoi
 ### Converter and residency checks
 
 - The locally prepared Sulphur-3 video checkpoint took 39.00 s to convert from 40.23 GB BF16 to 12.83 GB NVFP4. The 1,532 tensor names, dimensions and storage types match the tested FL2VA, Ref2VA and Singularity v1.3 files after prefix normalization. Three seconds of 896×512 video with a kingfisher prompt took 43.82 s at 25 Euler steps and 20.93 s with Flex at six LCM steps. Denoising took 29.43 s and 8.48 s respectively.
-- Singularity v1.3 generated a two-second 640×384 text-only clip in 22.25 s and a reference-conditioned clip with Turbo in 16.20 s. The full Singularity v2 and Sulphur-3 Ref2VA variants were not benchmarked. A partial test of the original Singularity v2 time embedder and first AdaLN projection had a relative L2 error of 0.00020 over nine timesteps after the rank-eight fit. The grouped W4A8 path was exercised on one real Sulphur-3 projection.
+- Singularity v1.3 generated a two-second 640×384 text-only clip in 22.25 s and a reference-conditioned clip with Turbo in 16.20 s. The full Singularity v2 variant was not benchmarked. A partial test of the original Singularity v2 time embedder and first AdaLN projection had a relative L2 error of 0.00020 over nine timesteps after the rank-eight fit. The grouped W4A8 path was exercised on one real Sulphur-3 projection.
 
 - Pruned FL2VA INT8 to rank-32 NVFP4 took 38.91 s and produced a 12.83 GB file. The same conversion with Flex folded in took 39.66 s. Both used generic H3 activation scales.
 - At 896×512 for three seconds, folding Flex into the same source checkpoint reduced DiT time from 8.59 s to 7.05 s. Resident blocks increased from 44 to 50. Folding before quantization changed the rendered scene.

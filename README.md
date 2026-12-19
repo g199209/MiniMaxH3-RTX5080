@@ -4,6 +4,7 @@ A one-shot Linux CLI for local MiniMax H3 image and video generation on the 16 G
 
 - `h3 generate` produces RGB PNG images from text and optional image references.
 - [`h3 video`](VIDEO.md) produces an H.264 MP4 with synchronized stereo AAC. It accepts text, opening and closing frames and image, video and audio references.
+  The default is Sulphur-3 Ref2VA with Pika Flex at 1344×768. Add `--fast-preview` for a 448×256 Turbo draft with the same duration and audio settings.
 - [`h3 convert`](VIDEO.md#offline-conversion) converts supported video weights and can fold acceleration LoRAs before quantization.
 
 ## Build

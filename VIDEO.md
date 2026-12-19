@@ -2,6 +2,20 @@
 
 Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS H.264 MP4 with 32 kHz stereo AAC. The CLI calls ffmpeg for media I/O and uses NVENC by default. Select `--encoder x264` for CPU encoding. Use a fresh output name for each invocation.
 
+Both presets use **Sulphur-3 Ref2VA** for text, first/last frames and references.
+
+| Preset | Size | LoRA | Steps | Attention | Output |
+|---|---|---|---:|---|---|
+| Default | 1344×768 | Pika Flex Ref2VA | 6 | auto | `output.mp4` |
+| `--fast-preview` | 448×256 | Ref2VA Turbo | 2 | FP4 | `preview.mp4` |
+
+Use a preview to check the subject, action and camera motion. It preserves the duration, frame rate and audio mode. Composition and sound can change when rendering at full size with the same seed. Explicit options take precedence in either order. For example, use `--fast-preview --size 256x448` for portrait or `--fast-preview --steps 4` for the Turbo adapter's original step count. A different `--lora` or `--schedule` selects its own step count unless you pass `--steps`.
+
+```sh
+build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
+build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
+```
+
 ## Video models
 
 Use a Linux filesystem for all inputs to the runtime. The default model directory is `models/video` or `$H3_MODELS/video`. The video subcommand accepts `--models DIR` pointing directly at that directory. Keep the files for the desired tasks and share the encoder, tokenizer and VAEs.
@@ -15,15 +29,13 @@ models/video/
     minimax_h3_video_vae_int8_convrot.safetensors
     minimax_h3_audio_vae_fp32.safetensors
   diffusion_models/
-    minimax-h3-fl2va-nvfp4.safetensors
-    minimax-h3-ref2va-nvfp4.safetensors
-    minimax-h3-singularity-v1.3-ref2va-nvfp4.safetensors
+    sulphur-3-ref2va-nvfp4.safetensors
   loras/
-    pika_h3_flex_fl2va_v1_bf16.safetensors
+    pika_h3_flex_ref2va_v1_bf16.safetensors
     minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
 ```
 
-The Qwen checkpoint and tokenizer already used for images can be linked here. Use the [Comfy-Org H3 files](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main) for the VAEs, Qwen and acceleration adapters. Use the [FL2VA and Ref2VA NVFP4 weights](https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/tree/main/dit) or [Singularity v1.3 NVFP4](https://huggingface.co/sfumato-ai/MiniMax-H3-Singularity/tree/main/v1.3) directly. [Checksums](video-models.sha256) identify the specific test files, including optional models. The tested local Ref2VA is an earlier calibration. The Sulphur-3 output hash describes one local conversion and can vary with calibration and toolchain. See [measured performance](BENCHMARK.md#video-inference).
+Convert [Sulphur-3](https://huggingface.co/SulphurAI/Sulphur-3)'s `s3_ref2va.safetensors` once using the [offline converter](#offline-conversion). The Qwen checkpoint and tokenizer already used for images can be linked here. Use the [Comfy-Org H3 files](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main) for the VAEs, Qwen and acceleration adapters. Optional [FL2VA and Ref2VA NVFP4 weights](https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/tree/main/dit) and [Singularity v1.3 NVFP4](https://huggingface.co/sfumato-ai/MiniMax-H3-Singularity/tree/main/v1.3) work directly. [Checksums](video-models.sha256) identify the specific test files, including optional models. The tested local Ref2VA is an earlier calibration. The Sulphur-3 output hashes can vary with calibration and toolchain. See [measured performance](BENCHMARK.md#video-inference).
 
 | `--model` | Default task | Default schedule |
 |---|---|---|
@@ -32,10 +44,10 @@ The Qwen checkpoint and tokenizer already used for images can be linked here. Us
 | `singularity` | v1.3 hybrid, text or references | Base, 25 Euler updates |
 | `singularity-v2` | Converted `singularity-v2-nvfp4.safetensors` | Base |
 | `sulphur-3` | Converted `sulphur-3-nvfp4.safetensors`, text or keyframes | Base |
-| `sulphur-3-ref2va` | Converted `sulphur-3-ref2va-nvfp4.safetensors`, reference input | Base |
+| `sulphur-3-ref2va` (default) | Text, keyframes or references | Flex, 6 LCM updates |
 | File path | Explicit compatible video DiT | Base |
 
-Omitting `--model` selects FL2VA unless a reference or reused audio is supplied. Use `--lora none` for unaccelerated base weights. `--lora flex`, `--lora turbo` or `--lora FILE` add a runtime adapter on top of the SVDQuant residual. The supported acceleration layout uses rank 384 for joint QKV and 128 for the other projections. The optional FL Turbo and Ref Flex filenames are `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` and `pika_h3_flex_ref2va_v1_bf16.safetensors`. For a folded adapter, set `--schedule flex` or `--schedule turbo` and omit `--lora` to avoid applying the same adapter twice. An explicit `--steps N` overrides the preset step count.
+Use `--lora none` for base weights with 25 Euler steps. `--lora flex`, `--lora turbo` or `--lora FILE` add a runtime adapter on top of the SVDQuant residual. The supported acceleration layout uses rank 384 for joint QKV and 128 for the other projections. The optional FL Turbo and FL Flex filenames are `minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors` and `pika_h3_flex_fl2va_v1_bf16.safetensors`. For a folded adapter, set `--schedule flex` or `--schedule turbo` and omit `--lora` to avoid applying the same adapter twice. An explicit `--steps N` overrides the preset step count.
 
 ## Generation
 
@@ -65,6 +77,7 @@ build/h3 video --model singularity --ref scene.jpg --lora turbo \
 The common runtime consumes self-contained NVFP4 with E2M1 codes, group size 16, E4M3 scales, a smooth factor per input channel and rank-32 BF16 corrections. The four main projections per transformer block are quantized. The refiner and heads use floating point. Use pruned Comfy BF16 or INT8 ConvRot sources. Native NVFP4 models already conforming to this layout need no conversion.
 
 ```sh
+build/h3 convert --input s3_ref2va.safetensors -o models/video/diffusion_models/sulphur-3-ref2va-nvfp4.safetensors
 build/h3 convert --input s3.safetensors -o models/video/diffusion_models/sulphur-3-nvfp4.safetensors
 
 build/h3 convert --input minimax_h3_fl2va_pruned_int8_convrot.safetensors \
@@ -95,4 +108,4 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires both default video checkpoints and their acceleration adapters. It generates five short clips, including two-endpoint conditioning and mixed references, then checks the frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates seven short clips covering text, keyframes, mixed references, preview and explicit overrides. It checks the selected model, adapter, schedule, step count, size, frame count, timing, audio mode and decode integrity.
