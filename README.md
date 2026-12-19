@@ -1,0 +1,73 @@
+# MiniMax H3 Image on RTX 5080
+
+A single-process Linux CLI for text-to-image and multi-reference generation on the 16 GB RTX 5080. The engine implements Qwen3-VL, the 50-block H3 Image DiT with six PDD steps, and both directions of the image VAE in C++ and CUDA. It writes RGB PNG files. All inference runs locally.
+
+## Build
+
+Tested on Ubuntu 24.04 under WSL2 with a CUDA 13.5-capable host driver, CUDA Toolkit 13.3, cuDNN 9.29 for CUDA 13, and CMake 4.1.2. The build needs a C++23 compiler, nvcc with C++20 support, and the development headers for CUDA and cuDNN. The target is native `sm_120`.
+
+```sh
+sudo apt-get install -y build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 4
+ctest --test-dir build --output-on-failure
+```
+
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. Python is only used by the benchmark script.
+
+## Models
+
+Place the following files together on the local Linux filesystem. Use `--models DIR` to override `H3_MODELS`. The default is `models` in the current working directory. It does not download weights.
+
+```text
+models/
+├── minimax-h3-image-nvfp4.safetensors
+├── minimax_h3_image_vae_fp16.safetensors
+├── qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors
+└── assets/qwen2-tokenizer/
+    ├── merges.txt
+    └── vocab.json
+```
+
+The DiT uses the self-contained rank-32 NVFP4 checkpoint from sfumato-ai. The Qwen3-VL and VAE files use the Comfy-Org layout. The VAE includes the reference encoder. Scale tensors and the PDD schedule come from the checkpoints. The tokenizer uses the Qwen2 BPE files and fixed H3 image token IDs. The model files and tokenizer assets remain under their respective upstream terms.
+
+`models.sha256` lists the files used for validation. The optional `tokenizer_config.json` sits next to `vocab.json`. The tokenizer checksums include the Windows line endings of the tested files. The parser accepts LF and CRLF.
+
+```sh
+export H3_MODELS="$PWD/models"
+manifest="$PWD/models.sha256"
+(cd "$H3_MODELS" && sha256sum -c "$manifest")
+cmake --build build --target test_encoder
+build/test_encoder
+```
+
+## Generate
+
+```sh
+build/h3 generate --prompt "A red fox standing in snow under pine trees" \
+  --size 1920x1088 --seed 42 -o fox.png
+
+build/h3 generate --prompt "The fox from Picture 1 in a field of yellow flowers" \
+  --ref fox.png --seed 43 --count 4 -o variations/
+
+build/h3 generate --prompt "The fox from Picture 1 sitting on the boat from Picture 2" \
+  --ref fox.png --ref boat.jpg --seed 44 -o at-sea.png
+```
+
+- `--size` defaults to 1920x1088. Both dimensions must be multiples of 32 and at least 256. The pixel limit is 16 Mi pixels. Available VRAM and sequence length also constrain larger jobs.
+- Repeat `--ref` for PNG or JPEG inputs, in prompt order. Each reference is resized on a 32-pixel grid with a target short edge of 1024 and a maximum long edge of 2048.
+- `--count` defaults to one. For multiple images use an output directory. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
+- `--profile` reports per-step latent RMS and CUDA event totals for the DiT. Standard runs report stage timings on stderr and output paths with seeds on stdout.
+
+The CLI computes conditioning once per invocation. It keeps the DiT in VRAM across seeds, retains the final latents in host memory, then loads the VAE decoder once and overlaps PNG writing with the next decode. Each 1920x1088 latent costs about 765 KiB. With larger counts the first PNG appears after all denoising finishes. See [performance measurements](BENCHMARK.md) for the latency and throughput tradeoff.
+
+## Implementation
+
+- A bounded ring of pinned buffers stages weight transfers. Qwen streams 50 layers, expanding Comfy NVFP4 into BF16 for each projection. Reference images feed both the vision transformer and the causal VAE encoder.
+- The SM120 path uses cuBLASLt NVFP4 with per-16 activation scales and BF16 rank-32 correction. Dedicated kernels fuse QK RMSNorm, RoPE and FP8 packing, and fuse SwiGLU with NVFP4 quantization. cuDNN executes FP8 DiT attention and BF16 encoder and decoder attention.
+- The VRAM planner checks CUDA and NVML before allocating the DiT. When necessary it distributes nonresident blocks across the forward pass and prefetches them through a device slot on a separate stream. Up to 16 blocks can be staged in pinned host memory. Desktop memory use can change while a job runs.
+- The engine supports this checkpoint family and image inference only. The [Tela v0.5.20 source](https://github.com/sfumato-ai/tela/tree/v0.5.20) served as a reference for tensor layouts and numerical comparisons. Running the CLI requires no Tela installation.
+
+## License
+
+[AGPL-3.0](LICENSE)
