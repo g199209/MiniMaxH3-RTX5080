@@ -396,10 +396,17 @@ __global__ void widen8(B *out, const __nv_fp8x4_e4m3 *in, int count) {
     }
 }
 } // namespace
+void attn4(B *, void *, const void *, int);
 void attn8(void *, void *, void *, void *, int);
-void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n, Correction extra) {
+void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n, Correction extra,
+              bool fp4) {
     auto *p = (unsigned char *)buf;
     prepare8<<<dim3(168, (n + 15) / 16), 128>>>((unsigned *)p, src, qn, kn, r, n, extra.low, extra.up);
+    if (fp4) {
+        attn4(out, src, p, n);
+        gpu(cudaGetLastError());
+        return;
+    }
     int size = n * 7168;
     attn8(p, p + size, p + 2 * size, src, n);
     widen8<<<size / 1024, 256>>>(out, (const __nv_fp8x4_e4m3 *)src, size / 4);

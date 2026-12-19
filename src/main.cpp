@@ -28,7 +28,15 @@ Options parse(int argc, char **argv) {
             o.models = value();
         else if (arg == "--prompt")
             o.prompt = value();
-        else if (arg == "--rng") {
+        else if (arg == "--attention") {
+            auto name = value();
+            if (name == "fp8")
+                o.attention = AttentionMode::FP8;
+            else if (name == "fp4")
+                o.attention = AttentionMode::FP4;
+            else if (name != "auto")
+                throw std::runtime_error("expected auto, fp8 or fp4");
+        } else if (arg == "--rng") {
             auto rng = value();
             require(rng == "philox" || rng == "mt19937", "expected philox or mt19937");
             o.philox = rng == "philox";
@@ -84,7 +92,8 @@ void save(const Image &img, const fs::path &p, int crop_y) {
 int main(int argc, char **argv) try {
     if (argc == 1 || std::string_view(argv[1]) == "--help" || (argc == 3 && string(argv[2]) == "--help")) {
         std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size WIDTHxHEIGHT]\n"
-                     "            [--seed UINT64] [--rng mt19937|philox] [--count N] [--profile] [-o FILE.png "
+                     "            [--seed UINT64] [--rng mt19937|philox] [--attention auto|fp8|fp4] [--count "
+                     "N] [--profile] [-o FILE.png "
                      "| DIR]\n";
         return 0;
     }

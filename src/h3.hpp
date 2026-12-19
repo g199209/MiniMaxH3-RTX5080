@@ -126,7 +126,14 @@ struct Image {
     int w, h;
     vector<unsigned char> rgb;
 };
+enum class AttentionMode { Auto, FP8, FP4 };
+constexpr bool use_fp4(AttentionMode mode, int rows, int block) {
+    if (mode == AttentionMode::FP4)
+        return true;
+    return mode == AttentionMode::Auto && rows >= 4096 && block >= 3 && block < 43;
+}
 struct Options {
+    AttentionMode attention = AttentionMode::Auto;
     fs::path models, out;
     string prompt;
     vector<fs::path> refs;
@@ -167,7 +174,8 @@ void project_ada(float *, const void *, const B *, const float *, int, int);
 void expand(B *, const FP4 &);
 
 void transfer(void *, const char *, size_t);
-void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int, Correction extra = {});
+void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int, Correction extra = {},
+              bool fp4 = false);
 Image read_image(const fs::path &);
 vector<float> initial_noise(int, int, uint64_t, bool);
 void skip(B *, const B *, Mod, Correction, int);

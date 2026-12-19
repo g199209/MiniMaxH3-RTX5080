@@ -82,12 +82,13 @@ struct Layer {
         adaBias = w.b(p + "adaln_proj.linear.bias", 18 * D);
         adaWeight = w.load(p + "adaln_proj.linear.weight", 18 * D * 16);
     }
-    void run(Work &w, int n, const int *tags, const float *curve, float2 *r, Profile &prof, int step) {
+    void run(Work &w, int n, const int *tags, const float *curve, float2 *r, Profile &prof, int step,
+             bool fp4) {
         auto *table = w.ada.at<float>();
         project_ada(table, adaWeight, adaBias, curve, 3, step);
         auto corr = q.project_norm(w.a, w.x, norm1, {table, tags}, n, w.scratch.ptr, w.b, w.c);
         prof.mark("qkv");
-        dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr);
+        dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr, fp4);
         prof.mark("attn");
         auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a);
         prof.mark("out");
@@ -111,7 +112,8 @@ struct LayerStore {
     void *host = nullptr;
     size_t packed = 0;
     int streamed = 0;
-    LayerStore(const File &f, int capacity) {
+    AttentionMode mode;
+    LayerStore(const File &f, int capacity, AttentionMode precision) : mode(precision) {
         slots.reserve(capacity);
         for (int i = 0; i < capacity; i++)
             slots.emplace_back(f, slot);
@@ -158,7 +160,7 @@ struct LayerStore {
                 gpu(cudaStreamWaitEvent(nullptr, available));
                 prof.mark("stream_wait");
             }
-            layers[i].run(w, rows, tags, curve, rope, prof, step);
+            layers[i].run(w, rows, tags, curve, rope, prof, step, use_fp4(mode, rows, i));
             if (index >= 0)
                 start(index + 1);
         }
@@ -275,7 +277,11 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     int resident = capacity == 50 ? 50 : capacity - 1;
     std::cerr << "rows=" << n << " resident=" << resident << "/50 free_before_blocks_mib=" << free / MiB
               << "\n";
-    LayerStore store(f, capacity);
+    int fp4blocks = 0;
+    for (int i = 0; i < blocks; i++)
+        fp4blocks += use_fp4(o.attention, n, i);
+    std::cerr << "attention_fp4_blocks=" << fp4blocks << " attention_fp8_blocks=" << blocks - fp4blocks << "\n";
+    LayerStore store(f, capacity, o.attention);
     timer.log("dit_load");
     Profile prof{o.profile};
     vector<vector<float>> results;

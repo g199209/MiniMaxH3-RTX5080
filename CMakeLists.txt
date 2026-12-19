@@ -29,7 +29,11 @@ foreach(root IN ITEMS "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}" "${fronten
     add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${root}=.>")
 endforeach()
 
-add_library(h3core STATIC
+add_library(h3fp4 OBJECT src/flash4.cu)
+set_target_properties(h3fp4 PROPERTIES CUDA_ARCHITECTURES OFF)
+target_compile_options(h3fp4 PRIVATE --generate-code=arch=compute_120a,code=sm_120a --use_fast_math)
+
+add_library(h3core STATIC $<TARGET_OBJECTS:h3fp4>
     src/attention.cpp src/ops.cu src/weights.cpp src/linear.cpp
     src/noise.cpp src/text.cpp src/prompt.cpp src/dit.cpp src/decode.cu src/reference.cu src/image.cpp)
 target_include_directories(h3core SYSTEM PRIVATE ${frontend_SOURCE_DIR}/include)
