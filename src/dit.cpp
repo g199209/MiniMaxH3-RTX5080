@@ -278,8 +278,15 @@ static vector<vector<float>> denoise(const Options &o, const Conditioning &cond,
         nvmlShutdown();
     }
     constexpr size_t margin = 512 * MiB;
-    int capacity = std::min(blocks, int((double(free) - margin) / slot));
-    require(capacity > 0, "insufficient VRAM");
+    // At long sequence lengths, several blocks of compute hide each
+    // host transfer. Reserve VAE space up front for per-seed PNG output.
+    // Limit the pinned pool to eight blocks including the shared slot.
+    constexpr int min_slots = blocks - 8 + 1;
+    const size_t decode_bytes = decode_extra_bytes(o.width, o.height, work.large.bytes);
+    const bool early = o.count > 1 && free >= margin + decode_bytes + (n >= 8192 ? min_slots : blocks) * slot;
+    const size_t reserve = margin + (early ? decode_bytes : 0);
+    require(free >= reserve + slot, "insufficient VRAM");
+    int capacity = std::min(blocks, int((free - reserve) / slot));
     int resident = capacity == 50 ? 50 : capacity - 1;
     std::cerr << "rows=" << n << " resident=" << resident << "/50 free_before_blocks_mib=" << free / MiB
               << "\n";
@@ -289,9 +296,6 @@ static vector<vector<float>> denoise(const Options &o, const Conditioning &cond,
     std::cerr << "attention_fp4_blocks=" << fp4blocks << " attention_fp8_blocks=" << blocks - fp4blocks << "\n";
     std::cerr << "refine_last=" << !o.fast << "\n";
     LayerStore store(f, capacity, o.attention, prefetch);
-    // Decode between seeds only when all blocks can stay resident.
-    const bool early =
-        o.count > 1 && free >= blocks * slot + margin + decode_extra_bytes(o.width, o.height, work.large.bytes);
     std::cerr << "decode_schedule=" << (early ? "per_seed" : "after_dit") << "\n";
     std::optional<Weights> decoder;
     if (early)
