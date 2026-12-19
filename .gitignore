@@ -1,0 +1,6 @@
+/build*/
+/models/
+/outputs/
+*.safetensors
+*.nsys-rep
+*.ncu-rep

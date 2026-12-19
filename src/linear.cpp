@@ -1,0 +1,115 @@
+#include "h3.hpp"
+#include <cublasLt.h>
+#include <cublas_v2.h>
+namespace {
+void blas(cublasStatus_t s) {
+    if (s != CUBLAS_STATUS_SUCCESS)
+        throw std::runtime_error(cublasGetStatusString(s));
+}
+struct Layout {
+    cublasLtMatrixLayout_t a, b, c;
+    cublasLtMatmulAlgo_t algo;
+    Layout(int m, int n, int k) {
+        blas(cublasLtMatrixLayoutCreate(&a, CUDA_R_4F_E2M1, k, n, k));
+        blas(cublasLtMatrixLayoutCreate(&b, CUDA_R_4F_E2M1, k, m, k));
+        blas(cublasLtMatrixLayoutCreate(&c, CUDA_R_16BF, n, m, n));
+    }
+    ~Layout() {
+        cublasLtMatrixLayoutDestroy(a);
+        cublasLtMatrixLayoutDestroy(b);
+        cublasLtMatrixLayoutDestroy(c);
+    }
+};
+struct Context {
+    cublasHandle_t bf;
+    cublasLtHandle_t lt;
+    cublasLtMatmulDesc_t op;
+    cublasLtMatmulPreference_t pref;
+    Buffer work{32 * MiB};
+    std::map<std::array<int, 3>, Layout> cache;
+    Context() {
+        blas(cublasCreate(&bf));
+        blas(cublasLtCreate(&lt));
+        blas(cublasLtMatmulDescCreate(&op, CUBLAS_COMPUTE_32F, CUDA_R_32F));
+        auto tr = CUBLAS_OP_T;
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_TRANSA, &tr, sizeof(tr)));
+        auto mode = CUBLASLT_MATMUL_MATRIX_SCALE_VEC16_UE4M3;
+        for (auto attr : {CUBLASLT_MATMUL_DESC_A_SCALE_MODE, CUBLASLT_MATMUL_DESC_B_SCALE_MODE})
+            blas(cublasLtMatmulDescSetAttribute(op, attr, &mode, sizeof(mode)));
+        blas(cublasLtMatmulPreferenceCreate(&pref));
+        blas(cublasLtMatmulPreferenceSetAttribute(pref, CUBLASLT_MATMUL_PREF_MAX_WORKSPACE_BYTES, &work.bytes,
+                                                  sizeof(size_t)));
+    }
+    ~Context() {
+        cublasLtMatmulPreferenceDestroy(pref);
+        cublasLtMatmulDescDestroy(op);
+        cublasLtDestroy(lt);
+        cublasDestroy(bf);
+    }
+    void multiply(B *y, void *x, void *sf, int rows, const FP4 &w) {
+        int m = (rows + 15) / 16 * 16;
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &w.scales,
+                                            sizeof(void *)));
+        blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &sf, sizeof(void *)));
+        auto [it, fresh] = cache.try_emplace({m, w.n, w.k}, m, w.n, w.k);
+        auto &l = it->second;
+        if (fresh) {
+            int found = 0;
+            cublasLtMatmulHeuristicResult_t h;
+            blas(cublasLtMatmulAlgoGetHeuristic(lt, op, l.a, l.b, l.c, l.c, pref, 1, &h, &found));
+            require(found == 1, "no NVFP4 algorithm");
+            l.algo = h.algo;
+        }
+        float beta = 0;
+        blas(cublasLtMatmul(lt, op, &w.alpha, w.weight, l.a, x, l.b, &beta, y, l.c, y, l.c, &l.algo, work.ptr,
+                            work.bytes, nullptr));
+    }
+};
+Context &ctx() {
+    static Context c;
+    return c;
+}
+} // namespace
+void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta) {
+    float alpha = 1;
+    blas(cublasGemmEx(ctx().bf, CUBLAS_OP_T, CUBLAS_OP_N, n, m, k, &alpha, w, CUDA_R_16BF, k, x, CUDA_R_16BF, k,
+                      &beta, out, CUDA_R_16BF, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+}
+void linear(Weights &w, const string &p, B *out, const B *x, int m, int n, int k, bool has_bias) {
+    gemm(out, x, w.b(p + ".weight", size_t(n) * k), m, n, k);
+    if (has_bias)
+        bias(out, w.b(p + ".bias", n), m, n);
+}
+void fold_down(B *, const B *, int);
+FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out) {
+    weight = w.load(p + ".weight", n * k / 2);
+    alpha = w.file.scalar(p + ".weight_scale_2");
+    if (dit) {
+        size_t count = n * k / 16;
+        scales = w.alloc(count);
+        // Scratch follows the scales and is reused for the next H2D transfer.
+        auto raw = w.alloc(count);
+        gpu(cudaMemcpyAsync(raw, w.file.get(p + ".weight_scale", count).data, count, cudaMemcpyHostToDevice));
+        swizzle(scales, raw, n, k);
+        w.pos -= align256(count);
+        smooth = w.b(p + ".smooth_scale", k);
+        up = w.b(p + ".lora_up", 32 * n);
+        down = w.b(p + ".lora_down", 32 * k);
+        fold_down(down, smooth, k);
+    } else {
+        scales = w.load(p + ".weight_scale", n * k / 16);
+        if (w.file.tensors.contains(p + ".pre_quant_scale"))
+            smooth = w.b(p + ".pre_quant_scale", k);
+    }
+}
+void FP4::run(B *dst, const B *src, int m, void *scratch) const {
+    int aligned = (m + 127) / 128 * 128;
+    auto sf = (char *)scratch + size_t(aligned) * k / 2;
+    quant(scratch, sf, src, smooth, m, k, !down);
+    ctx().multiply(dst, scratch, sf, m, *this);
+    if (down) {
+        B *tmp = (B *)scratch;
+        gemm(tmp, src, down, m, 32, k);
+        gemm(dst, tmp, up, m, n, 32, 1);
+    }
+}

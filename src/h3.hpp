@@ -1,0 +1,142 @@
+#pragma once
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cmath>
+#include <cstring>
+#include <cuda_bf16.h>
+#include <cuda_runtime.h>
+#include <filesystem>
+#include <iostream>
+#include <map>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <vector>
+namespace fs = std::filesystem;
+using B = __nv_bfloat16;
+using std::vector, std::string, std::to_string;
+constexpr size_t MiB = 1 << 20;
+inline void require(bool ok, string msg) {
+    if (!ok)
+        throw std::runtime_error(msg);
+}
+inline void gpu(cudaError_t e) {
+    if (e != cudaSuccess)
+        throw std::runtime_error(cudaGetErrorString(e));
+}
+inline size_t align256(size_t n) { return (n + 255) & ~size_t(255); }
+struct Timer {
+    using Clock = std::chrono::steady_clock;
+    Clock::time_point start = Clock::now();
+    double ms() const { return std::chrono::duration<double, std::milli>(Clock::now() - start).count(); }
+    void log(string name) {
+        gpu(cudaDeviceSynchronize());
+        std::cerr << name << "_ms=" << ms() << '\n';
+        start = Clock::now();
+    }
+};
+struct Buffer {
+    void *ptr = nullptr;
+    size_t bytes = 0;
+    explicit Buffer(size_t n = 0) : bytes(n) {
+        if (n)
+            gpu(cudaMalloc(&ptr, n));
+    }
+    ~Buffer() {
+        if (ptr)
+            cudaFree(ptr);
+    }
+    Buffer(const Buffer &) = delete;
+    Buffer(Buffer &&o) noexcept : ptr(o.ptr), bytes(o.bytes) { o.ptr = nullptr; }
+    template <class T = B> T *at(size_t offset = 0) const { return (T *)((char *)ptr + offset); }
+};
+struct Tensor {
+    const char *data;
+    size_t bytes;
+    string dtype;
+    vector<int> shape;
+};
+struct File {
+    int fd = -1;
+    const char *base = nullptr;
+    size_t len = 0;
+    std::map<string, Tensor> tensors;
+    vector<float> sigmas;
+    explicit File(const fs::path &);
+    ~File();
+    File(const File &) = delete;
+    const Tensor &get(const string &, size_t bytes = 0) const;
+    float scalar(const string &) const;
+};
+struct Weights {
+    const File &file;
+    Buffer mem;
+    size_t pos = 0;
+    std::map<string, void *> map;
+    explicit Weights(const File &f, size_t capacity) : file(f), mem(capacity) {}
+    void reset() {
+        map.clear();
+        pos = 0;
+    }
+    void *alloc(size_t n) {
+        size_t off = pos;
+        pos += align256(n);
+        require(pos <= mem.bytes, "weight slot exceeded");
+        return mem.at<void>(off);
+    }
+    void *load(const string &, size_t bytes);
+    B *b(const string &, size_t count);
+};
+struct Mod {
+    const float *ada = nullptr;
+    const int *tags = nullptr;
+};
+void norm(B *out, const B *x, const B *w, int m, int d, float eps = 1e-5f, Mod mod = {},
+          const B *bias = nullptr);
+void add(B *x, const B *y, int m, int d, Mod mod = {}, const B *scale = nullptr);
+void bias(B *x, const B *b, int m, int d, bool gelu = false);
+void glu(B *out, const B *x, int m, int d);
+void qkv(B *out, const B *x, const B *qn, const B *kn, const float2 *rope, int n, int h, int kv, int d,
+         int pairs, float eps, bool interleaved = false);
+void attention(void *, void *, void *, void *, int, int, int, int, int, bool);
+void convert(B *out, const void *in, int n, bool half);
+void swizzle(void *out, const void *in, int n, int k);
+void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, bool multiply);
+void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta = 0);
+void linear(Weights &, const string &, B *out, const B *x, int m, int n, int k, bool has_bias = false);
+struct FP4 {
+    int k, n;
+    void *weight, *scales;
+    float alpha;
+    B *smooth = nullptr, *up = nullptr, *down = nullptr;
+    FP4(Weights &, const string &, int k, int n, bool dit);
+    void run(B *dst, const B *src, int rows, void *scratch) const;
+};
+struct Image {
+    int w, h;
+    vector<unsigned char> rgb;
+};
+struct Options {
+    fs::path models, out;
+    string prompt;
+    vector<fs::path> refs;
+    int width = 1920, height = 1088, count = 1;
+    uint64_t seed = 0;
+    bool profile = false;
+};
+struct Prompt {
+    vector<int> ids, tags;
+    vector<std::array<float, 3>> pos;
+    vector<int> starts;
+};
+Prompt tokenize(const Options &, const vector<Image> &);
+struct Conditioning {
+    vector<B> text;
+    vector<int> tags;
+    vector<vector<B>> refs;
+};
+vector<B> encode_text(const Options &, const Prompt &, const vector<Image> &);
+vector<B> encode_image(const File &, const Image &);
+vector<vector<float>> generate(const Options &, const Conditioning &, const vector<Image> &);
+Image decode(const File &, const vector<float> &, int w, int h);
