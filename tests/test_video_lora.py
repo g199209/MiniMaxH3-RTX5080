@@ -68,3 +68,11 @@ class VideoLoRA(unittest.TestCase):
         self.expect("same LoRA twice", "convert", "--fold", adapter, "--fold", adapter)
         other = self.checkpoint("minimax_h3_ref2v_turbo_4step.safetensors", packed=False)
         self.expect("two acceleration LoRAs", "convert", "--fold", adapter, "--fold", other)
+
+    def test_step_reuse_requires_six_step_flex(self):
+        flex = self.checkpoint("flex.h3", "flex")
+        turbo = self.checkpoint("turbo.h3", "turbo")
+        self.video("conflicts with --fast-preview", flex, "--step-reuse", "--fast-preview")
+        self.video("requires Flex with 6 steps", turbo, "--step-reuse", "--steps", "6")
+        self.video("requires Flex with 6 steps", flex, "--steps", "4", "--step-reuse")
+        self.video("audio_patch_proj.weight", flex, "--step-reuse")

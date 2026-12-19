@@ -9,6 +9,7 @@ struct Options {
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
     bool fast_preview = false, reuse_audio = false, silent = false, profile = false, nvenc = true;
+    bool step_reuse = false;
     AttentionMode attention = AttentionMode::Auto;
     tela::engine::PackSettings pack;
 };

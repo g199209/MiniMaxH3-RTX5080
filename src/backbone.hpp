@@ -200,9 +200,18 @@ struct LayerStore {
         gpu(cudaEventRecord(available, dma));
     }
     void forward(Work &w, int rows, int *tags, float *curve, float2 *rope, Profile &prof, int step, bool refine,
-                 int times = 0) {
-        start(0);
-        for (int i = 0; i < blocks; i++) {
+                 int times = 0, int begin = 0, int end = blocks) {
+        // A partial pass can skip streamed blocks entirely. Queue only transfers
+        // that will be consumed before this range ends.
+        auto queue_next = [&](int first) {
+            for (int i = first; i < end; ++i)
+                if (mapping[i] >= 0) {
+                    start(mapping[i]);
+                    break;
+                }
+        };
+        queue_next(begin);
+        for (int i = begin; i < end; i++) {
             int index = mapping[i];
             if (index >= 0) {
                 gpu(cudaStreamWaitEvent(nullptr, available));
@@ -210,7 +219,7 @@ struct LayerStore {
             }
             layers[i].run(w, rows, tags, curve, rope, prof, step, use_fp4(mode, rows, i), refine, times);
             if (index >= 0)
-                start(index + 1);
+                queue_next(i + 1);
         }
     }
     ~LayerStore() {

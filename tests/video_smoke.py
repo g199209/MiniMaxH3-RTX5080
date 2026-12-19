@@ -44,6 +44,8 @@ def test(args, folder):
         result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
         sys.stderr.write(result.stderr)
         result.check_returncode()
+        if result.stderr.count("gpu_reuse_ms=") != (2 if "--step-reuse" in options else 0):
+            raise ValueError(f"Unexpected reuse count in {name}")
         checkpoint = "sulphur-3-ref2va-nvfp4.safetensors"
         adapter = 'adapter="pika_h3_flex_ref2va_' if schedule == "flex" else 'adapter="minimax_h3_ref2v_turbo_'
         if folded.is_file() and schedule == "flex" and "--lora" not in options:
@@ -68,6 +70,7 @@ def test(args, folder):
     render("start", motion, "--first-frame", first)
     render("end", motion, "--last-frame", last, "--silent")
     render("both", motion, "--first-frame", first, "--last-frame", last)
+    render("reuse", motion, "--ref", first, "--step-reuse", "--profile")
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
     render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2)
     render("override", motion, "--steps", "4", "--attention", "auto", "--fast-preview", "--lora", "flex",

@@ -142,6 +142,10 @@ tela::model::Result sample(const Options &o, const File &file, const tela::model
     // Reused audio is a clean conditioning stream at every diffusion step.
     // PackSettings stores clean audio in the rescaled sampler domain.
     put(x, r.video, locked ? r.clean_audio : r.audio);
+    // One BF16 residual for the joint sequence, local to this clip. Reserve
+    // it before deciding how many blocks to keep resident.
+    Buffer delta(o.step_reuse ? 2ull * n * D : 0);
+    Buffer minus = o.step_reuse ? upload(vector<B>(D, B(-1.f))) : Buffer{};
     const size_t free = available(), reserve = 640 * MiB;
     int capacity =
         free <= reserve ? 0 : std::min<int>(blocks, (free - reserve) / (adapter ? adapted_slot : slot));
@@ -176,7 +180,30 @@ tela::model::Result sample(const Options &o, const File &file, const tela::model
             ai.input(rows, audio.rows, sound);
         }
         profile.mark("setup");
-        store.forward(w, n, tags.at<int>(), curves.at<float>(), rope.at<float2>(), profile, step, false, times);
+        auto run = [&](int begin, int end) {
+            store.forward(w, n, tags.at<int>(), curves.at<float>(), rope.at<float2>(), profile, step, false,
+                          times, begin, end);
+        };
+        if (!o.step_reuse || step < 2) {
+            run(0, blocks);
+        } else {
+            // Steps 3 and 5 cache F(x)-x. Steps 4 and 6 apply that update
+            // to their own hidden states, which contain fresh sampler noise.
+            constexpr int first = 3, end = 31;
+            run(0, first);
+            if (step % 2 == 0) {
+                gpu(cudaMemsetAsync(delta.ptr, 0, delta.bytes));
+                add(delta.at(), w.x, n, D, {}, minus.at());
+                profile.mark("cache");
+                run(first, end);
+                add(delta.at(), w.x, n, D);
+                profile.mark("cache");
+            } else {
+                add(w.x, delta.at(), n, D);
+                profile.mark("reuse");
+            }
+            run(end, blocks);
+        }
         auto *head = w.ada.at<float>();
         project_video_ada(head, hw, hb, curves.at<float>(), times, 2 * D);
         vo.output(visual, video.rows, norm, head + 2 * D * mod.video_t, rows);
