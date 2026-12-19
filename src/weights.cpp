@@ -1,8 +1,77 @@
 #include "h3.hpp"
+#include <barrier>
 #include <fcntl.h>
 #include <nlohmann/json.hpp>
 #include <sys/mman.h>
+#include <thread>
 #include <unistd.h>
+// A bounded pinned ring lets NVMe reads and PCIe DMA run concurrently.
+// Each worker services one contiguous stripe, keeping readahead local.
+namespace {
+struct Uploader {
+    static constexpr size_t chunk = 32 * MiB;
+    static constexpr int lanes = 6, slots = 3;
+    struct Stage {
+        char *ptr;
+        cudaEvent_t done;
+        Stage() {
+            gpu(cudaMallocHost(&ptr, chunk));
+            gpu(cudaEventCreateWithFlags(&done, cudaEventDisableTiming));
+        }
+        ~Stage() {
+            cudaEventDestroy(done);
+            cudaFreeHost(ptr);
+        }
+    } stage[slots];
+    int next = 0;
+    std::barrier<> barrier{lanes + 1};
+    vector<std::thread> threads;
+    size_t size = 0;
+    const char *from;
+    char *to;
+    Uploader() {
+        for (int i = 0; i < lanes; i++)
+            threads.emplace_back([this, i] {
+                while (true) {
+                    barrier.arrive_and_wait();
+                    if (!size)
+                        return;
+                    size_t first = size * i / lanes, last = size * (i + 1) / lanes;
+                    memcpy(to + first, from + first, last - first);
+                    barrier.arrive_and_wait();
+                }
+            });
+    }
+    ~Uploader() {
+        size = 0;
+        barrier.arrive_and_wait();
+        for (auto &t : threads)
+            t.join();
+    }
+    void send(void *dst, const char *src, size_t bytes) {
+        for (size_t off = 0; off < bytes; off += chunk) {
+            auto &s = stage[next++ % slots];
+            gpu(cudaEventSynchronize(s.done));
+            size = std::min(chunk, bytes - off);
+            from = src + off;
+            to = s.ptr;
+            barrier.arrive_and_wait();
+            barrier.arrive_and_wait();
+            gpu(cudaMemcpyAsync((char *)dst + off, s.ptr, size, cudaMemcpyHostToDevice));
+            gpu(cudaEventRecord(s.done));
+        }
+    }
+};
+} // namespace
+void transfer(void *dst, const char *src, size_t bytes) {
+    if (bytes < MiB) {
+        gpu(cudaMemcpyAsync(dst, src, bytes, cudaMemcpyHostToDevice));
+        return;
+    }
+    static Uploader uploader;
+    uploader.send(dst, src, bytes);
+}
+
 using json = nlohmann::json;
 File::File(const fs::path &p) {
     len = fs::file_size(p);
@@ -60,7 +129,7 @@ void *Weights::load(const string &key, size_t n) {
         return i->second;
     auto &t = file.get(key, n);
     auto ptr = alloc(n);
-    gpu(cudaMemcpyAsync(ptr, t.data, n, cudaMemcpyHostToDevice));
+    transfer(ptr, t.data, n);
     return map[key] = ptr;
 }
 B *Weights::b(const string &key, size_t n) {
@@ -72,9 +141,14 @@ B *Weights::b(const string &key, size_t n) {
     bool half = t.dtype == "F16";
     require((half || t.dtype == "F32") && t.bytes == n * (half ? 2 : 4), "incompatible " + key);
     auto *dst = (B *)alloc(n * 2);
-    Buffer tmp(t.bytes);
-    gpu(cudaMemcpy(tmp.ptr, t.data, t.bytes, cudaMemcpyHostToDevice));
-    convert(dst, tmp.ptr, n, half);
+    if (half) {
+        transfer(dst, t.data, t.bytes);
+        convert(dst, dst, n, true);
+    } else {
+        Buffer tmp(t.bytes);
+        transfer(tmp.ptr, t.data, t.bytes);
+        convert(dst, tmp.ptr, n, false);
+    }
     map[key] = dst;
     return dst;
 }

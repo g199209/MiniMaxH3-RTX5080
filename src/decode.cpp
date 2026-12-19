@@ -22,11 +22,11 @@ void forward(Weights &w, B *x, B *a, B *b, float2 *r, int batch) {
     linear(w, "decoder.proj_out", b, a, n, 768, d, true);
 }
 } // namespace
-Image decode(const File &f, const vector<float> &z, int W, int H) {
+Image decode(Weights &weights, const vector<float> &z, int W, int H) {
     int w = W / 16, h = H / 16;
     auto ts = tiles(w, h);
     int batch = std::min(64, int(ts.size())), rows = batch * seq;
-    Weights weights(f, 780 * MiB);
+
     Buffer x(rows * d * 2), a(rows * 8192 * 2), b(rows * 4096 * 2);
     vector<float2> rope(rows * 16);
     for (int i = 0; i < rows; i++) {

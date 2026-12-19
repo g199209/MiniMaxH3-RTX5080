@@ -1,5 +1,6 @@
 #include "h3.hpp"
 #include <charconv>
+#include <future>
 #include <iomanip>
 #include <png.h>
 #include <random>
@@ -108,13 +109,20 @@ int main(int argc, char **argv) try {
     stage.log("reference");
     auto latents = generate(o, cond, images);
     stage.log("dit_total");
+    Weights decoder(vae, 780 * MiB);
+    std::future<void> writer;
     for (int i = 0; i < o.count; i++) {
-        auto img = decode(vae, latents[i], o.width, o.height);
+        auto img = decode(decoder, latents[i], o.width, o.height);
         stage.log("decode");
-        save(img, paths[i]);
-        stage.log("write");
-        std::cout << paths[i].string() << " seed=" << o.seed + i << std::endl;
+        if (writer.valid())
+            writer.get();
+        writer = std::async(std::launch::async, [img = std::move(img), &paths, &o, i] {
+            save(img, paths[i]);
+            std::cout << paths[i].string() << " seed=" << o.seed + i << std::endl;
+        });
     }
+    writer.get();
+    stage.log("write_tail");
     std::cerr << "total_ms=" << wall.ms() << " ms_per_image=" << wall.ms() / o.count << "\n";
     return 0;
 } catch (const std::exception &e) {

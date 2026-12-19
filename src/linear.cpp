@@ -89,7 +89,7 @@ FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out)
         scales = w.alloc(count);
         // Scratch follows the scales and is reused for the next H2D transfer.
         auto raw = w.alloc(count);
-        gpu(cudaMemcpyAsync(raw, w.file.get(p + ".weight_scale", count).data, count, cudaMemcpyHostToDevice));
+        transfer(raw, w.file.get(p + ".weight_scale", count).data, count);
         swizzle(scales, raw, n, k);
         w.pos -= align256(count);
         smooth = w.b(p + ".smooth_scale", k);
