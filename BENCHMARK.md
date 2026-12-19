@@ -1,6 +1,27 @@
 # RTX 5080 measurements
 
-## UHD attention benchmark on SM120
+## Four-image UHD default
+
+For four 3840×2160 text-to-image PNGs in one process, the first file was ready in **11.15 s** on average and all four took **29.20 s**. The CLI now defaults to four images. Specify the UHD size explicitly.
+
+| Version | Wall (s) | First PNG (s) | Denoise, all four (s) | Decode, all four (s) | Peak VRAM (MiB) |
+|---|---:|---:|---:|---:|---:|
+| c0e4e44, run 1 | 31.757 | 29.648 | 21.23 | 2.41 | 14,108 |
+| Two-layer readahead and per-seed decoding, run 1 | 29.155 | 11.227 | 21.28 | 2.37 | 14,993 |
+| Two-layer readahead and per-seed decoding, run 2 | 29.246 | 11.065 | 21.50 | 2.40 | 15,105 |
+| c0e4e44, run 2 | 31.252 | 29.187 | 21.54 | 2.43 | 14,012 |
+
+The table follows execution order. Each row was a fresh CLI process on the RTX 5080 with the fox prompt below, seeds 42–45, auto attention, profiling enabled and 50/50 resident blocks. The harness sampled NVML and checked for the first flushed PNG completion message every 50 ms. File cache state was left intact. The four PNGs matched the baseline hashes on both runs.
+
+Average time to the first PNG fell 62.1% and wall time fell 7.3%. Text encoding and loading fell from 3.64 to 2.79 s. Refiner and block loading together fell from 2.64 to 1.52 s. The early decoder borrows idle MLP storage and uses about 1 GiB more board memory than the previous schedule. When VRAM is tight the CLI defers decoding until the DiT releases its allocations. A separate run with the canal prompt and no `--count` produced four UHD images in 31.06 s.
+
+The remaining four-image budget includes 21.39 s of denoising (7.21 s attention, 13.68 s in the four projection stages) and 2.38 s of decoding. Holding these stages fixed, eliminating all remaining overhead would leave 23.77 s. The profiler groups some low-rank corrections with their consumers.
+
+A separate all-FP4 run took 20.29 s of denoising, about 1.1 s less than auto across four images. Wall time reached 31.21 s because text encoding and model loading took longer in this run. Auto remains the default.
+
+To reproduce the default workload, use the fox command below with `--attention auto`, a fresh output directory and count 4. The benchmark defaults to count 4 when no positional counts are supplied.
+
+## Earlier eight-image UHD attention benchmark on SM120
 
 With eight 3840×2160 images per CLI invocation, the default hybrid path took **54.10 s**. This reduced wall time by **14.7%** and attention time by **39.5%** relative to FP8 on the same build. The fastest mode was all FP4, saving a further 0.87 s across all eight images.
 
@@ -44,7 +65,7 @@ The default seed generator is unchanged. The optional `--rng philox` path was us
 
 ## Earlier 1920×1088 measurements
 
-For 1920×1088 text-to-image, use **`--count 32` for sustained generation**. This was the smallest count reaching 90% of the highest measured throughput. It delivered 93.7% of the throughput at 64 images and completed 49.5 seconds sooner. For a quick preview use the default count of one. Images are decoded after the denoising phase of the whole invocation.
+For 1920×1088 text-to-image, use **`--count 32` for sustained generation**. This was the smallest count reaching 90% of the highest measured throughput. It delivered 93.7% of the throughput at 64 images and completed 49.5 seconds sooner. For a single preview pass `--count 1`. This earlier build decoded all images after denoising.
 
 ## End-to-end sweep
 
@@ -60,7 +81,7 @@ RTX 5080 16 GB, Intel Core i7-14700K, WSL2, Ubuntu 24.04, CUDA Toolkit 13.3, cuD
 | 32 | 56.584 | 1.768 | 33.93 | 1319.1 | 3964 / 15384 | 50 |
 | 64 | 106.059 | 1.657 | 36.21 | 1324.4 | 3684 / 15495 | 50 |
 
-Run `python3 tools/benchmark.py` with the model directory configured as in [README](README.md). Provide specific counts as positional arguments. Use repeated `--ref` flags and `--prompt` to measure a different workload. The harness uses the standard library and NVML, creates a temporary output directory per process and deletes it after verification. The script reports a single observation per count. Disk cache, GPU clocks and concurrent desktop usage affect results.
+Run `python3 tools/benchmark.py 1 2 4 8 16 32 64` with the model directory configured as in [README](README.md). Provide specific counts as positional arguments. Use repeated `--ref` flags and `--prompt` to measure a different workload. The harness uses the standard library and NVML, creates a temporary output directory per process and deletes it after verification. The script reports a single observation per count. Disk cache, GPU clocks and concurrent desktop usage affect results.
 
 ## Optimization experiments
 
