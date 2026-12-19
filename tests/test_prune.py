@@ -13,7 +13,7 @@ except ImportError:
 @unittest.skipIf(torch is None, "optional torch and safetensors packages")
 class PruneTest(unittest.TestCase):
     def test_streamed_checkpoint(self):
-        from tools.prune_video import prune
+        from tools.prepare_video import prune
 
         gen = torch.Generator().manual_seed(17)
 
