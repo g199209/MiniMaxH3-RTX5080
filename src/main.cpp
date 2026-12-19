@@ -1,4 +1,10 @@
 #include "h3.hpp"
+#ifdef H3_VIDEO
+namespace video {
+int run(int, char **);
+int convert_model(int, char **);
+} // namespace video
+#endif
 #include <charconv>
 #include <future>
 #include <iomanip>
@@ -93,6 +99,15 @@ void save(const Image &img, const fs::path &p, int crop_y) {
 }
 } // namespace
 int main(int argc, char **argv) try {
+#ifdef H3_VIDEO
+    if (argc > 1 && std::string_view(argv[1]) == "video")
+        return video::run(argc, argv);
+    if (argc > 1 && std::string_view(argv[1]) == "convert")
+        return video::convert_model(argc, argv);
+    if (argc == 1 || std::string_view(argv[1]) == "--help")
+        std::cout << "h3 video --help     Generate MP4 with stereo audio\nh3 convert --help   Prepare NVFP4 "
+                     "video weights\n";
+#endif
     if (argc == 1 || std::string_view(argv[1]) == "--help" || (argc == 3 && string(argv[2]) == "--help")) {
         std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size WIDTHxHEIGHT]\n"
                      "            [--seed UINT64] [--rng mt19937|philox] [--attention auto|fp8|fp4] [--count "

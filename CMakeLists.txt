@@ -57,3 +57,24 @@ if(BUILD_TESTING)
     add_executable(test_encoder EXCLUDE_FROM_ALL tests/encoder.cpp)
     target_link_libraries(test_encoder PRIVATE h3core)
 endif()
+
+option(H3_VIDEO "Build the H3 video CLI and offline NVFP4 converter" ON)
+if(H3_VIDEO)
+    # Use pinned static audiovisual codecs, conditioning and calibration primitives.
+    # Do not build the upstream CLI, shared runtime or server.
+    FetchContent_Declare(tela
+        GIT_REPOSITORY https://github.com/sfumato-ai/tela.git
+        GIT_TAG 181e218e45b15e0d383b516f39f5855f22948f0a
+        GIT_SUBMODULES ""
+        SOURCE_SUBDIR skip)
+    FetchContent_MakeAvailable(tela)
+    function(h3_video_dependencies)
+        set(TELA_TESTS OFF)
+        set(CMAKE_CUDA_ARCHITECTURES 120)
+        add_subdirectory("${tela_SOURCE_DIR}/native" "${tela_BINARY_DIR}" EXCLUDE_FROM_ALL)
+    endfunction()
+    h3_video_dependencies()
+    target_sources(h3 PRIVATE src/video.cpp src/video_dit.cpp src/video_model.cpp)
+    target_compile_definitions(h3 PRIVATE H3_VIDEO TELA_STATIC)
+    target_link_libraries(h3 PRIVATE tela_h3_pipeline)
+endif()

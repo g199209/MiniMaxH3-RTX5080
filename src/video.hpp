@@ -1,0 +1,20 @@
+#pragma once
+#include "h3.hpp"
+#include "models/h3/stages.h"
+namespace video {
+struct Options {
+    fs::path root, checkpoint, adapter, first, last, output;
+    vector<fs::path> pictures, guides, audio;
+    string prompt, model;
+    int width = 1344, height = 768, frames = 120, steps = 0;
+    uint64_t seed = 0;
+    bool silent = false, profile = false, nvenc = true;
+    AttentionMode attention = AttentionMode::Auto;
+    tela::engine::PackSettings pack;
+};
+void resolve(Options &);
+void validate(const File &);
+int convert_model(int, char **);
+int run(int, char **);
+tela::model::Result sample(const Options &, const tela::model::Request &);
+} // namespace video

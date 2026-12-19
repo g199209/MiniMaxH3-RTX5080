@@ -1,0 +1,146 @@
+#include "models/h3/config.h"
+#include "models/h3/lora_policy.h"
+#include "video.hpp"
+#include <unistd.h>
+
+namespace video {
+namespace av = tela::model;
+void validate(const File &file) {
+    // Check the actual tensor contract, including the packed K dimension.
+    auto tensor = [&](const string &key, vector<int> shape, const string &type) {
+        const auto &v = file.get(key);
+        size_t n = 1;
+        for (int extent : shape)
+            n *= extent;
+        size_t stride = type == "F32" ? 4 : (type == "BF16" || type == "F16" ? 2 : 1);
+        require(v.shape == shape && v.dtype == type && v.bytes == n * stride,
+                "bad " + key + " (expected video NVFP4 rank 32)");
+    };
+    tensor("audio_patch_proj.weight", {5376, 32}, "BF16");
+    tensor("video_patch_proj.weight", {5376, 96}, "BF16");
+    tensor("final_layer.video_out.weight", {96, 5376}, "BF16");
+    tensor("final_layer.audio_out.weight", {32, 5376}, "BF16");
+    tensor("adaln_t_table", {1025, 8}, "F32");
+    tensor("rope.inv_freq", {16}, "F32");
+    for (int i = 0; i < 50; ++i) {
+        auto prefix = "blocks." + to_string(i) + ".";
+        tensor(prefix + "adaln_proj.linear.weight", {96768, 8}, "BF16");
+        auto check = [&](string name, int n, int k) {
+            string p = prefix + name;
+            tensor(p + ".weight", {n, k / 2}, "U8");
+            tensor(p + ".weight_scale", {n, k / 16}, "F8_E4M3");
+            require(file.get(p + ".weight_scale_2", 4).dtype == "F32", "invalid scale");
+            tensor(p + ".smooth_scale", {k}, "BF16");
+            tensor(p + ".lora_up", {n, 32}, "BF16");
+            tensor(p + ".lora_down", {32, k}, "BF16");
+        };
+        check("attn.qkv_proj", 21504, 5376);
+        check("attn.out_proj", 5376, 7168);
+        check("mlp.fc1", 28672, 5376);
+        check("mlp.fc2", 5376, 14336);
+    }
+}
+
+void resolve(Options &o) {
+    bool reference = !o.pictures.empty() || !o.guides.empty() || !o.audio.empty();
+    if (o.model.empty())
+        o.model = reference ? "ref2va" : "fl2va";
+    const std::map<string, string> names = {{"fl2va", "minimax-h3-fl2va-nvfp4"},
+                                            {"ref2va", "minimax-h3-ref2va-nvfp4"},
+                                            {"singularity", "minimax-h3-singularity-v1.3-ref2va-nvfp4"},
+                                            {"singularity-v2", "singularity-v2-nvfp4"},
+                                            {"sulphur-3", "sulphur-3-nvfp4"},
+                                            {"sulphur-3-ref2va", "sulphur-3-ref2va-nvfp4"}};
+    if (names.contains(o.model))
+        o.checkpoint = o.root / "diffusion_models" / (names.at(o.model) + ".safetensors");
+    else
+        o.checkpoint = o.model;
+    require(fs::is_regular_file(o.checkpoint), "missing video checkpoint: " + o.checkpoint.string());
+    if (o.model == "fl2va" || o.model == "sulphur-3")
+        require(!reference, "use a reference-capable checkpoint for --ref");
+    if (o.model == "ref2va" || o.model == "sulphur-3-ref2va")
+        require(reference, "Ref2VA needs a reference");
+    if (o.adapter.empty() && !o.steps && (o.model == "ref2va" || o.model == "fl2va"))
+        o.adapter = reference ? "turbo" : "flex";
+    if (o.adapter == "none")
+        o.adapter.clear();
+    if (o.adapter == "turbo")
+        o.adapter = o.root / "loras" /
+                    (reference ? "minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors"
+                               : "minimax_h3_fl2v_turbo_8step_v1.0_comfyui_bf16.safetensors");
+    if (o.adapter == "flex")
+        o.adapter =
+            o.root / "loras" /
+            (reference ? "pika_h3_flex_ref2va_v1_bf16.safetensors" : "pika_h3_flex_fl2va_v1_bf16.safetensors");
+    if (!o.adapter.empty())
+        require(fs::is_regular_file(o.adapter),
+                "missing LoRA: " + o.adapter.string() + " (use --lora none for base weights)");
+    auto &p = o.pack;
+    const bool flex = o.adapter.filename().string().starts_with("pika_h3_flex");
+    if (!o.steps)
+        o.steps = o.adapter.empty() ? 25 : flex ? 6 : reference ? 4 : 8;
+    p.sampler = o.adapter.empty() ? av::Sampler::euler : av::Sampler::lcm;
+    p.shift_video = flex ? 12.f : 6.f;
+    p.shift_audio = 3.f;
+    if (flex && o.steps == 6)
+        p.knots = {1.f, .972973f, .923077f, .8f, .571429f, .333333f, 0.f};
+    else
+        p.knots = av::shifted_schedule(o.steps, p.shift_video);
+    p.audio_mode = o.silent ? tela::engine::AudioMode::none : tela::engine::AudioMode::generate;
+}
+
+int convert_model(int argc, char **argv) {
+    fs::path input, output;
+    av::W4A4LoadOptions opts;
+    for (int i = 2; i < argc; ++i) {
+        string key = argv[i];
+        if (key == "--help") {
+            std::cout << "h3 convert --input PRUNED.safetensors -o VIDEO.safetensors [--act-scales FILE] "
+                         "[--hessians DIR]\n";
+            return 0;
+        }
+        require(i + 1 < argc, "missing value for " + key);
+        fs::path val = argv[++i];
+        if (key == "--input")
+            input = val;
+        else if (key == "-o" || key == "--output")
+            output = val;
+        else if (key == "--act-scales")
+            opts.act_scales = val;
+        else if (key == "--hessians")
+            opts.hessians_dir = val;
+        else
+            throw std::runtime_error("unknown converter argument " + key);
+    }
+    require(!input.empty() && !output.empty(), "expected --input and -o");
+    require(!fs::exists(output), "output already exists");
+    File f(input);
+    require(f.tensors.contains("audio_patch_proj.weight"), "expected H3 video DiT");
+    require(f.tensors.contains("adaln_t_table"), "run AdaLN preprocessing on the full checkpoint first");
+    if (!output.parent_path().empty())
+        fs::create_directories(output.parent_path());
+    auto tmp = output;
+    tmp += ".partial-" + to_string(getpid());
+    require(!fs::exists(tmp), "temporary output already exists");
+    try {
+        if (f.tensors.contains("blocks.0.attn.qkv_proj.smooth_scale")) {
+            validate(f);
+            fs::copy_file(input, tmp);
+        } else {
+            opts.on_calibrate = [](int done, int total, double seconds, std::string_view label) {
+                std::cerr << label << " " << done << "/" << total << " elapsed_s=" << seconds << "\n";
+            };
+            av::export_self_contained_nvfp4(input, {}, tmp, nullptr, opts);
+            validate(File(tmp));
+        }
+        fs::create_hard_link(tmp, output);
+        fs::remove(tmp);
+    } catch (...) {
+        std::error_code ec;
+        fs::remove(tmp, ec);
+        throw;
+    }
+    std::cout << output << " NVFP4 rank=32 bytes=" << fs::file_size(output) << "\n";
+    return 0;
+}
+} // namespace video
