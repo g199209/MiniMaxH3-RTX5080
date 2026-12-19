@@ -23,7 +23,7 @@ models/video/
     minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
 ```
 
-The Qwen checkpoint and tokenizer already used for images can be linked here. Use the [Comfy-Org H3 files](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main) for the VAEs, Qwen and acceleration adapters. Use the [FL2VA and Ref2VA NVFP4 weights](https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/tree/main/dit) or [Singularity v1.3 NVFP4](https://huggingface.co/sfumato-ai/MiniMax-H3-Singularity/tree/main/v1.3) directly. [Checksums](video-models.sha256) identify the specific test files, including optional models. The tested local Ref2VA is an earlier calibration.
+The Qwen checkpoint and tokenizer already used for images can be linked here. Use the [Comfy-Org H3 files](https://huggingface.co/Comfy-Org/MiniMax-H3/tree/main) for the VAEs, Qwen and acceleration adapters. Use the [FL2VA and Ref2VA NVFP4 weights](https://huggingface.co/sfumato-ai/MiniMax-H3-NVFP4/tree/main/dit) or [Singularity v1.3 NVFP4](https://huggingface.co/sfumato-ai/MiniMax-H3-Singularity/tree/main/v1.3) directly. [Checksums](video-models.sha256) identify the specific test files, including optional models. The tested local Ref2VA is an earlier calibration. The Sulphur-3 output hash describes one local conversion and can vary with calibration and toolchain. See [measured performance](BENCHMARK.md#video-inference).
 
 | `--model` | Default task | Default schedule |
 |---|---|---|

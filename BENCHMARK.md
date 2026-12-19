@@ -17,6 +17,9 @@ The five-second reference runs used the same fox image and prompt. FP4 cut denoi
 
 ### Converter and residency checks
 
+- The locally prepared Sulphur-3 video checkpoint took 39.00 s to convert from 40.23 GB BF16 to 12.83 GB NVFP4. The 1,532 tensor names, dimensions and storage types match the tested FL2VA, Ref2VA and Singularity v1.3 files after prefix normalization. Three seconds of 896×512 video with a kingfisher prompt took 43.82 s at 25 Euler steps and 20.93 s with Flex at six LCM steps. Denoising took 29.43 s and 8.48 s respectively.
+- Singularity v1.3 generated a two-second 640×384 text-only clip in 22.25 s and a reference-conditioned clip with Turbo in 16.20 s. The full Singularity v2 and Sulphur-3 Ref2VA variants were not benchmarked. A partial test of the original Singularity v2 time embedder and first AdaLN projection had a relative L2 error of 0.00020 over nine timesteps after the rank-eight fit. The grouped W4A8 path was exercised on one real Sulphur-3 projection.
+
 - Pruned FL2VA INT8 to rank-32 NVFP4 took 38.91 s and produced a 12.83 GB file. The same conversion with Flex folded in took 39.66 s. Both used generic H3 activation scales.
 - At 896×512 for three seconds, folding Flex into the same source checkpoint reduced DiT time from 8.59 s to 7.05 s. Resident blocks increased from 44 to 50. Folding before quantization changed the rendered scene.
 - A separate comparison kept the converted model fixed and changed only the file layout. A five-second sample used 45 resident blocks, took 65.00 s with the packed file and 64.97 s with the portable file, and produced identical MP4 hashes. The portable file is sufficient for normal use.
