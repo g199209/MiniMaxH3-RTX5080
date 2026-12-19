@@ -1,4 +1,5 @@
 #include "h3.hpp"
+#include "prefetch.hpp"
 #include <nvml.h>
 
 namespace {
@@ -113,7 +114,7 @@ struct LayerStore {
     size_t packed = 0;
     int streamed = 0;
     AttentionMode mode;
-    LayerStore(const File &f, int capacity, AttentionMode precision) : mode(precision) {
+    LayerStore(const File &f, int capacity, AttentionMode precision, Prefetch &prefetch) : mode(precision) {
         slots.reserve(capacity);
         for (int i = 0; i < capacity; i++)
             slots.emplace_back(f, slot);
@@ -126,7 +127,7 @@ struct LayerStore {
         }
         int resident = 0;
         for (int i = 0; i < blocks; i++) {
-            f.warm("blocks." + to_string(i + 4) + ".");
+            prefetch.advance(i);
             int before = i * streamed / blocks, after = (i + 1) * streamed / blocks;
             bool swap = before != after;
             auto &w = swap ? slots.back() : slots[resident++];
@@ -234,9 +235,8 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     // Last curve describes reference tokens (t=0.999).
     Buffer curve = upload(cv), text(2ull * nt * D), fixed(2ull * nr * D), patch(out * 96 * 2), zeros(out * 4);
     gpu(cudaMemset(zeros.ptr, 0, zeros.bytes));
-    f.warm("token_refiner.");
-    for (int i = 0; i < 4; i++)
-        f.warm("blocks." + to_string(i) + ".");
+    Prefetch prefetch(f, "blocks.", blocks);
+    auto refiner_read = std::async(std::launch::async, [&] { f.warm("token_refiner."); });
     Work work(m, nt);
     work.refine(f, text, cond.text);
     Weights io(f, 16 * MiB);
@@ -281,7 +281,7 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     for (int i = 0; i < blocks; i++)
         fp4blocks += use_fp4(o.attention, n, i);
     std::cerr << "attention_fp4_blocks=" << fp4blocks << " attention_fp8_blocks=" << blocks - fp4blocks << "\n";
-    LayerStore store(f, capacity, o.attention);
+    LayerStore store(f, capacity, o.attention, prefetch);
     timer.log("dit_load");
     Profile prof{o.profile};
     vector<vector<float>> results;
