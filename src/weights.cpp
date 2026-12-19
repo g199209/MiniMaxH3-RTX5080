@@ -152,3 +152,14 @@ B *Weights::b(const string &key, size_t n) {
     map[key] = dst;
     return dst;
 }
+// Queue file reads a few layers ahead of the GPU without retaining extra copies.
+void File::warm(const string &prefix) const {
+    for (auto it = tensors.lower_bound(prefix); it != tensors.end() && it->first.starts_with(prefix); ++it) {
+        const auto &t = it->second;
+        if (t.bytes < 512 * 1024)
+            continue;
+        size_t off = t.data - base;
+        for (size_t i = 0; i < t.bytes; i += 8 * MiB)
+            posix_fadvise(fd, off + i, std::min(8 * MiB, t.bytes - i), POSIX_FADV_WILLNEED);
+    }
+}

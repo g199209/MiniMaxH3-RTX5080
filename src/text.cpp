@@ -60,6 +60,8 @@ void vision(Weights &w, const Image &img, B *output, B *deep, int stride) {
 } // namespace
 vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &imgs) {
     File f(o.models / "qwen3vl_32b_minimax_h3_nvfp4_awq.safetensors");
+    for (int i = 0; i < 4; i++)
+        f.warm("model.layers." + to_string(i) + ".");
     int n = p.ids.size(), m = (n + 127) / 128 * 128;
     auto *emb = (const int8_t *)f.get("model.embed_tokens.weight", 151936 * dim).data;
     auto *scale = f.get("model.embed_tokens.weight_scale", 151936 * 4).data;
@@ -86,6 +88,7 @@ vector<B> encode_text(const Options &o, const Prompt &p, const vector<Image> &im
     Buffer a(size_t(m) * ff * 2), b(a.bytes), tmp(a.bytes);
     for (int i = 0; i < 50; i++) {
         w.reset();
+        f.warm("model.layers." + to_string(i + 4) + ".");
         string base = "model.layers." + to_string(i) + ".", att = base + "self_attn.";
         auto fp = [&](string key, int k, int d, B *out, const B *in) {
             FP4 mat(w, base + key, k, d, false);

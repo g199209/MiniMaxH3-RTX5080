@@ -68,6 +68,7 @@ struct File {
     File(const File &) = delete;
     const Tensor &get(const string &, size_t bytes = 0) const;
     float scalar(const string &) const;
+    void warm(const string &) const;
 };
 struct Weights {
     const File &file;

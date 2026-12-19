@@ -130,6 +130,7 @@ struct LayerStore {
         }
         int resident = 0;
         for (int i = 0; i < blocks; i++) {
+            f.warm("blocks." + to_string(i + 4) + ".");
             int before = i * streamed / blocks, after = (i + 1) * streamed / blocks;
             bool swap = before != after;
             auto &w = swap ? slots.back() : slots[resident++];
@@ -237,6 +238,9 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     // Last curve describes reference tokens (t=0.999).
     Buffer curve = upload(cv), text(2ull * nt * D), fixed(2ull * nr * D), patch(out * 96 * 2), zeros(out * 4);
     gpu(cudaMemset(zeros.ptr, 0, zeros.bytes));
+    f.warm("token_refiner.");
+    for (int i = 0; i < 4; i++)
+        f.warm("blocks." + to_string(i) + ".");
     Work work(m);
     work.refine(f, text, cond.text);
     Weights io(f, 16 * MiB);
