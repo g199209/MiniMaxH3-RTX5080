@@ -40,16 +40,12 @@ struct Profile {
 struct Work {
     Buffer hidden, large, medium, small, scratch, ada;
     B *x, *a, *b, *c;
-    explicit Work(int m)
-        : hidden(2ull * m * D), large(4ull * m * F), medium(6ull * m * A), small(2ull * m * A),
-          scratch(size_t(m) * F), ada(3 * 6 * D * 4), x(hidden.at()), a(large.at()), b(medium.at()),
-          c(small.at()) {}
-    void attend(int rows, B *qn, B *kn, float2 *r) {
-        if (r)
-            return dit_attn(c, a, b, qn, kn, r, rows);
-        qkv(b, a, qn, kn, r, rows, 56, 56, 128, r ? 48 : 0, 1e-5);
-        attention(b, b + rows * A, b + 2 * rows * A, c, 1, rows, 56, 56, 128, false);
-    }
+    // The BF16 refiner processes text rows only. Full-sequence attention
+    // uses FP8 QKV and shares its buffer with the BF16 SwiGLU output.
+    Work(int m, int text_rows)
+        : hidden(2ull * m * D), large(4ull * m * F), medium(std::max(6ull * text_rows * A, 2ull * m * F)),
+          small(2ull * m * A), scratch(size_t(m) * F / 16 * 9), ada(3 * 6 * D * 4), x(hidden.at()),
+          a(large.at()), b(medium.at()), c(small.at()) {}
     void refine(const File &f, Buffer &text, const vector<B> &src) {
         int n = src.size() / 5120;
         Weights w(f, 1536 * MiB);
@@ -58,7 +54,9 @@ struct Work {
             string p = "token_refiner.blocks." + to_string(i) + ".";
             norm(b, x, w.b(p + "norm1.weight", D), n, D);
             linear(w, p + "attn.qkv_proj", a, b, n, 3 * A, D);
-            attend(n, w.b(p + "attn.q_norm.weight", 128), w.b(p + "attn.k_norm.weight", 128), nullptr);
+            qkv(b, a, w.b(p + "attn.q_norm.weight", 128), w.b(p + "attn.k_norm.weight", 128), nullptr, n, 56,
+                56, 128, 0, 1e-5);
+            attention(b, b + n * A, b + 2 * n * A, c, 1, n, 56, 56, 128, false);
             linear(w, p + "attn.out_proj", b, c, n, D, A);
             add(x, b, n, D);
             norm(b, x, w.b(p + "norm2.weight", D), n, D);
@@ -87,18 +85,14 @@ struct Layer {
     void run(Work &w, int n, const int *tags, const float *curve, float2 *r, Profile &prof, int step) {
         auto *table = w.ada.at<float>();
         project_ada(table, adaWeight, adaBias, curve, 3, step);
-        norm(w.b, w.x, norm1, n, D, 1e-5, {table, tags});
-        prof.mark("norm");
-        auto corr = q.run(w.a, w.b, n, w.scratch.ptr, nullptr, w.c);
+        auto corr = q.project_norm(w.a, w.x, norm1, {table, tags}, n, w.scratch.ptr, w.b, w.c);
         prof.mark("qkv");
         dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr);
         prof.mark("attn");
         auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a);
         prof.mark("out");
         skip(w.x, w.b, {table + 2 * D, tags}, proj, n);
-        norm(w.b, w.x, norm2, n, D, 1e-5, {table + 3 * D, tags});
-        prof.mark("norm");
-        auto ff = fc1.run(w.a, w.b, n, w.scratch.ptr, nullptr, w.c);
+        auto ff = fc1.project_norm(w.a, w.x, norm2, {table + 3 * D, tags}, n, w.scratch.ptr, w.b, w.c);
         prof.mark("fc1");
         auto residual = fc2.run(w.a, w.a, n, w.scratch.ptr, w.b, w.c, ff);
         prof.mark("fc2");
@@ -241,7 +235,7 @@ vector<vector<float>> generate(const Options &o, const Conditioning &cond, const
     f.warm("token_refiner.");
     for (int i = 0; i < 4; i++)
         f.warm("blocks." + to_string(i) + ".");
-    Work work(m);
+    Work work(m, nt);
     work.refine(f, text, cond.text);
     Weights io(f, 16 * MiB);
     if (nr)

@@ -77,6 +77,21 @@ void test_correction() {
             v[i] = float((i * salt + i / 19) % 17 - 8) / 16;
         return v;
     };
+    {
+        // Check every Q/K/V head and the last three rows of a partial tile.
+        constexpr int a = 56 * 128;
+        auto left = upload(pattern(rows * 32, 5)), right = upload(pattern(3 * a * 32, 7));
+        auto input = upload(pattern(rows * 3 * a, 9)), ref = upload(pattern(rows * 3 * a, 9));
+        auto ones = upload(vector<B>(128, B(1.f)));
+        auto rope = upload(vector<float2>(48 * rows, rotation(.3f)));
+        Buffer work(input.bytes), y(rows * a * 2), expected(y.bytes);
+        gemm(ref.at(), left.at(), right.at(), rows, 3 * a, 32, 1);
+        dit_attn(expected.at(), ref.at(), work.at(), ones.at(), ones.at(), rope.at<float2>(), rows);
+        dit_attn(y.at(), input.at(), work.at(), ones.at(), ones.at(), rope.at<float2>(), rows,
+                 {left.at(), right.at()});
+        require(download(y.at<unsigned>(), rows * a / 2) == download(expected.at<unsigned>(), rows * a / 2),
+                "QKV correction mismatch");
+    }
     auto low = upload(pattern(rows * 32, 7)), up = upload(pattern(d * 32, 3));
     Correction c{low.at(), up.at()};
     auto x = upload(pattern(rows * d, 13)), y = upload(pattern(rows * d, 11));
@@ -106,6 +121,29 @@ void test_correction() {
             "SwiGLU BF16 mismatch");
 }
 
+void test_norm_pack() {
+    constexpr int n = 5, d = 5376;
+    vector<B> data(n * d);
+    for (int i = 0; i < n * d; i++)
+        data[i] = float((i % 9) - 4) * .25f;
+    auto x = upload(data), unit = upload(vector<B>(d, B(1.f)));
+    vector<float> table(3 * 6 * d, 0);
+    for (int group = 0; group < 3; group++)
+        for (int j = 0; j < d; j++)
+            table[group * 6 * d + j] = group * .125f;
+    auto a = upload(table), t = upload(vector<int>{1, 2, 0, 2, 1});
+    Mod mod{a.at<float>(), t.at<int>()};
+    Buffer raw(x.bytes), ref(x.bytes), packed(MiB), expected(MiB);
+    gpu(cudaMemset(packed.ptr, 0, MiB));
+    gpu(cudaMemset(expected.ptr, 0, MiB));
+    norm_pack(raw.at(), packed.ptr, packed.at<unsigned char>(65536), x.at(), unit.at(), unit.at(), mod, n);
+    norm(ref.at(), x.at(), unit.at(), n, d, 1e-5f, mod);
+    quant(expected.ptr, expected.at<unsigned char>(65536), ref.at(), unit.at(), n, d, nullptr);
+    require(download(raw.at<unsigned>(), n * d / 2) == download(ref.at<unsigned>(), n * d / 2),
+            "RMS modulation");
+    require(download(packed.at<unsigned>(), 32768) == download(expected.at<unsigned>(), 32768),
+            "packed RMS scales");
+}
 void test_nvfp4() {
     // Synthetic unit-scale matrices distinguish the two 4-bit storage orders.
     constexpr int n = 128, k = 128, m = 17;
@@ -161,7 +199,7 @@ void test_nvfp4() {
         near(z[j], y[j], 0);
 }
 void test_tiles() {
-    for (auto [w, h] : {std::pair{120, 68}, {16, 16}, {84, 48}, {128, 128}}) {
+    for (auto [w, h] : {std::pair{240, 136}, {120, 68}, {16, 16}, {84, 48}, {128, 128}}) {
         vector<bool> used(w * h * 24);
         for (auto t : tiles(w, h))
             for (int i = 0; i < 256; i++)
@@ -175,6 +213,7 @@ int main() {
     test_noise();
     test_tiles();
     test_correction();
+    test_norm_pack();
     test_decoder_heads();
     test_sdpa();
     test_dit_attention();

@@ -1,5 +1,6 @@
 """Measure independent h3 processes, including loading, PNG writes and teardown."""
 import argparse
+import contextlib
 import ctypes as ct
 import hashlib
 from pathlib import Path
@@ -35,11 +36,19 @@ def vram():
 
 
 def benchmark(args, count, sample):
-    with tempfile.TemporaryDirectory(dir=args.work) as tmp:
+    if args.keep:
+        target_dir = args.keep / f"{args.size}-{count}"
+        target_dir.mkdir(parents=True, exist_ok=False)
+        directory = contextlib.nullcontext(target_dir)
+    else:
+        directory = tempfile.TemporaryDirectory(dir=args.work)
+    with directory as tmp:
         path = Path(tmp)
         target = path / "one.png" if count == 1 else path
-        cmd = [args.binary, "generate", "--seed", "123", "--size", "1920x1088",
+        cmd = [args.binary, "generate", "--seed", str(args.seed), "--size", args.size,
                "--prompt", args.prompt, "--count", str(count), "-o", str(target)]
+        if args.profile:
+            cmd.append("--profile")
         for ref in args.ref:
             cmd.extend(["--ref", ref])
         log = path / "run.log"
@@ -63,7 +72,7 @@ def benchmark(args, count, sample):
         hashes = set()
         for pic in path.glob("*.png"):
             data = pic.read_bytes()
-            if data[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", data[16:24]) != (1920, 1088):
+            if data[:8] != b"\x89PNG\r\n\x1a\n" or struct.unpack(">II", data[16:24]) != tuple(map(int, args.size.split("x"))):
                 raise RuntimeError("invalid PNG size")
             hashes.add(hashlib.sha256(data).digest())
         if len(hashes) != count:
@@ -78,6 +87,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", default="build/h3")
     parser.add_argument("--work", default="build")
+    parser.add_argument("--size", default="1920x1088")
+    parser.add_argument("--seed", type=int, default=123)
+    parser.add_argument("--keep", type=Path, help="Retain PNGs and run logs below this directory")
+    parser.add_argument("--profile", action="store_true")
     parser.add_argument("--prompt", default=PROMPT)
     parser.add_argument("--ref", action="append", default=[])
     parser.add_argument("--timeout", type=float, default=240)

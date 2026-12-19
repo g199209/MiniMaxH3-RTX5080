@@ -166,6 +166,58 @@ __global__ void gated_skip(B *hidden, const B *delta, Mod mod, Correction branch
     }
 }
 
+__device__ void encode16(uint64_t *out, unsigned char *sf, const float (&v)[16], float peak) {
+    __nv_fp8_e4m3 scale(fmaxf(peak * (1.f / 6), 1.f / 512));
+    *sf = scale.__x;
+    float inv = 1.f / float(scale);
+    uint64_t bits = 0;
+#pragma unroll
+    for (int j = 0; j < 16; j += 2)
+        bits |= uint64_t(__nv_cvt_float2_to_fp4x2(make_float2(v[j] * inv, v[j + 1] * inv), __NV_E2M1,
+                                                  cudaRoundNearest))
+                << (j * 4);
+    *out = bits;
+}
+// 5376 features = 336 FP4 groups. Keep the 16 features in registers
+// through the RMS reduction, then emit both operands required by SVDQuant.
+__global__ void norm_pack_kernel(B *dst, uint64_t *codes, unsigned char *sf, const B *x, const B *w,
+                                 const B *smooth, Mod mod) {
+    constexpr int d = 5376;
+    int row = blockIdx.x, group = threadIdx.x;
+    int offset = group * 16;
+    auto index = row * d + offset;
+    __shared__ float squares[11];
+    alignas(16) B a[16];
+    float ss = 0;
+    if (group < 336) {
+#pragma unroll
+        for (int i = 0; i < 2; i++)
+            ((uint4 *)a)[i] = ((const uint4 *)(x + index))[i];
+#pragma unroll
+        for (int i = 0; i < 16; i++)
+            ss = fmaf(float(a[i]), float(a[i]), ss);
+    }
+    ss = sum32(ss);
+    if (group % 32 == 0)
+        squares[group / 32] = ss;
+    __syncthreads();
+    float inv = rsqrtf(sum32(group % 32 < 11 ? squares[group % 32] : 0.f) / d + 1e-5f);
+    if (group >= 336)
+        return;
+    auto params = mod.ada + mod.tags[row] * 6 * d + offset;
+    float values[16], peak = 0;
+#pragma unroll
+    for (int i = 0; i < 16; i++) {
+        float base = float(a[i]) * inv * float(w[offset + i]);
+        a[i] = fmaf(base, 1 + params[d + i], params[i]);
+        values[i] = __fdividef(float(a[i]), float(smooth[offset + i]));
+        peak = fmaxf(peak, fabsf(values[i]));
+    }
+#pragma unroll
+    for (int j = 0; j < 2; j++)
+        ((uint4 *)(dst + index))[j] = ((uint4 *)a)[j];
+    encode16(codes + index / 16, sf + sfindex(row, group, 336), values, peak);
+}
 template <bool gated, bool correct = false>
 __global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smooth, int n, int cols, B *raw,
                       Correction extra = {}) {
@@ -211,16 +263,7 @@ __global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smo
         ((uint4 *)raw)[i * 2] = ((uint4 *)vals)[0];
         ((uint4 *)raw)[i * 2 + 1] = ((uint4 *)vals)[1];
     }
-    __nv_fp8_e4m3 scale(fmaxf(peak * (1.f / 6), 1.f / 512));
-    sf[sfindex(i / cols, c, cols)] = scale.__x;
-    float inv = 1.f / float(scale);
-    uint64_t bits = 0;
-#pragma unroll
-    for (int j = 0; j < 16; j += 2)
-        bits |= uint64_t(__nv_cvt_float2_to_fp4x2(make_float2(v[j] * inv, v[j + 1] * inv), __NV_E2M1,
-                                                  cudaRoundNearest))
-                << (j * 4);
-    out[i] = bits;
+    encode16(out + i, sf + sfindex(i / cols, c, cols), v, peak);
 }
 __global__ void fold(B *x, const B *s, int n, int k) {
     int i = blockIdx.x * 256 + threadIdx.x;
@@ -364,4 +407,8 @@ void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r,
 
 void skip(B *x, const B *y, Mod mod, Correction branch, int n) {
     gated_skip<<<dim3(5376 / 128, (n + 15) / 16), 128>>>(x, y, mod, branch, n);
+}
+
+void norm_pack(B *dst, void *codes, void *sf, const B *x, const B *w, const B *smooth, Mod mod, int m) {
+    norm_pack_kernel<<<m, 352>>>(dst, (uint64_t *)codes, (unsigned char *)sf, x, w, smooth, mod);
 }

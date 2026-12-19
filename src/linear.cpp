@@ -160,3 +160,12 @@ Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B 
     }
     return {};
 }
+
+Correction FP4::project_norm(B *dst, const B *hidden, const B *norm_weight, Mod mod, int m, void *scratch,
+                             B *raw, B *low) const {
+    auto sf = (char *)scratch + size_t((m + 127) / 128 * 128) * k / 2;
+    norm_pack(raw, scratch, sf, hidden, norm_weight, smooth, mod, m);
+    ctx().multiply(dst, scratch, sf, m, *this);
+    gemm(low, raw, down, m, 32, k);
+    return {low, up};
+}

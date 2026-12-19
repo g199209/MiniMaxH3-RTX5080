@@ -117,6 +117,8 @@ struct FP4 {
     float alpha;
     B *smooth = nullptr, *up = nullptr, *down = nullptr;
     FP4(Weights &, const string &, int k, int n, bool dit);
+    Correction project_norm(B *dst, const B *hidden, const B *norm_weight, Mod mod, int m, void *scratch,
+                            B *raw, B *low) const;
     Correction run(B *dst, const B *src, int rows, void *scratch, B *activated = nullptr, B *defer = nullptr,
                    Correction extra = {}) const;
 };
@@ -169,3 +171,4 @@ void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int, Correcti
 Image read_image(const fs::path &);
 vector<float> initial_noise(int, int, uint64_t, bool);
 void skip(B *, const B *, Mod, Correction, int);
+void norm_pack(B *, void *, void *, const B *, const B *, const B *, Mod, int);
