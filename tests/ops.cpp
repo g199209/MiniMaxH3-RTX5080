@@ -260,7 +260,7 @@ void test_nvfp4() {
         near(z[j], y[j], 0);
 }
 void test_tiles() {
-    for (auto [w, h] : {std::pair{240, 136}, {120, 68}, {16, 16}, {84, 48}, {128, 128}}) {
+    for (auto [w, h] : {std::pair{342, 192}, {240, 136}, {120, 68}, {16, 16}, {84, 48}, {128, 128}}) {
         vector<bool> used(w * h * 24);
         for (auto t : tiles(w, h))
             for (int i = 0; i < 256; i++)

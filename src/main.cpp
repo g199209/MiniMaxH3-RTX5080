@@ -68,8 +68,8 @@ Options parse(int argc, char **argv) {
         o.crop_y = 8;
     }
     require(o.width >= 256 && o.height >= 256 && o.width % 32 == 0 && o.height % 32 == 0 &&
-                int64_t(o.width) * o.height <= 16777216,
-            "size must be multiples of 32, at least 256 per axis and at most 16 Mi pixels");
+                int64_t(o.width) * o.height <= 20000000,
+            "size must be multiples of 32, at least 256 per axis and at most 20,000,000 pixels");
     if (o.out.empty())
         o.out = o.count == 1 ? "output.png" : "outputs";
     if (o.count == 1)
