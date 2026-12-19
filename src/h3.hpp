@@ -103,7 +103,7 @@ void qkv(B *out, const B *x, const B *qn, const B *kn, const float2 *rope, int n
 void attention(void *, void *, void *, void *, int, int, int, int, int, bool);
 void convert(B *out, const void *in, int n, bool half);
 void swizzle(void *out, const void *in, int n, int k);
-void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, bool multiply);
+void quant(void *out, void *sc, const B *in, const B *smooth, int m, int k, B *activated);
 void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta = 0);
 void linear(Weights &, const string &, B *out, const B *x, int m, int n, int k, bool has_bias = false);
 struct FP4 {
@@ -112,7 +112,7 @@ struct FP4 {
     float alpha;
     B *smooth = nullptr, *up = nullptr, *down = nullptr;
     FP4(Weights &, const string &, int k, int n, bool dit);
-    void run(B *dst, const B *src, int rows, void *scratch) const;
+    void run(B *dst, const B *src, int rows, void *scratch, B *activated = nullptr) const;
 };
 struct Image {
     int w, h;

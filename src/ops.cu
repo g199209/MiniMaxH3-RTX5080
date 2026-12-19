@@ -107,26 +107,35 @@ __global__ void pack_scales(unsigned char *out, const unsigned char *in, int n, 
     if (i < n)
         out[sfindex(i / cols, i % cols, cols)] = in[i];
 }
-__global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smooth, int n, int cols,
-                      bool mul) {
+template <bool gated>
+__global__ void pack4(uint64_t *out, unsigned char *sf, const B *x, const B *smooth, int n, int cols, B *raw) {
     int i = blockIdx.x * 256 + threadIdx.x;
     if (i >= n)
         return;
     int c = i % cols;
-    alignas(16) B vals[16], sc[16];
+    alignas(16) B vals[16], sc[16], up[16];
+    int index = gated ? i + i / cols * cols : i;
+#pragma unroll
     for (int j = 0; j < 2; j++) {
-        ((uint4 *)vals)[j] = ((const uint4 *)x)[2 * i + j];
-        if (smooth)
-            ((uint4 *)sc)[j] = ((const uint4 *)smooth)[2 * c + j];
+        ((uint4 *)vals)[j] = ((const uint4 *)x)[2 * index + j];
+        ((uint4 *)sc)[j] = ((const uint4 *)smooth)[2 * c + j];
+        if constexpr (gated)
+            ((uint4 *)up)[j] = ((const uint4 *)x)[2 * (index + cols) + j];
     }
     float v[16], peak = 0;
 #pragma unroll
     for (int j = 0; j < 16; j++) {
         float a = vals[j];
-        if (smooth)
-            a = mul ? a * float(sc[j]) : a / float(sc[j]);
-        v[j] = a;
-        peak = fmaxf(peak, fabsf(a));
+        if constexpr (gated) {
+            vals[j] = a * float(up[j]) / (1.f + __expf(-a));
+            a = vals[j];
+        }
+        v[j] = __fdividef(a, float(sc[j]));
+        peak = fmaxf(peak, fabsf(v[j]));
+    }
+    if constexpr (gated) {
+        ((uint4 *)raw)[i * 2] = ((uint4 *)vals)[0];
+        ((uint4 *)raw)[i * 2 + 1] = ((uint4 *)vals)[1];
     }
     __nv_fp8_e4m3 scale(fmaxf(peak * (1.f / 6), 1.f / 512));
     sf[sfindex(i / cols, c, cols)] = scale.__x;
@@ -163,9 +172,12 @@ void swizzle(void *y, const void *x, int n, int k) {
     pack_scales<<<(n * k / 16 + 255) / 256, 256>>>((unsigned char *)y, (const unsigned char *)x, n * k / 16,
                                                    k / 16);
 }
-void quant(void *out, void *sc, const B *x, const B *s, int m, int k, bool mul) {
-    pack4<<<(m * k / 16 + 255) / 256, 256>>>((uint64_t *)out, (unsigned char *)sc, x, s, m * k / 16, k / 16,
-                                             mul);
+void quant(void *out, void *sc, const B *x, const B *s, int m, int k, B *raw) {
+    int blocks = (m * k / 16 + 255) / 256;
+    if (raw)
+        pack4<true><<<blocks, 256>>>((uint64_t *)out, (unsigned char *)sc, x, s, m * k / 16, k / 16, raw);
+    else
+        pack4<false><<<blocks, 256>>>((uint64_t *)out, (unsigned char *)sc, x, s, m * k / 16, k / 16, nullptr);
 }
 __global__ void product_kernel(B *y, const B *a, const B *b, int n) {
     int i = blockIdx.x * 256 + threadIdx.x;

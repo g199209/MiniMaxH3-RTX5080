@@ -101,9 +101,7 @@ struct Layer {
         prof.mark("norm");
         fc1.run(w.a, w.b, n, w.scratch.ptr);
         prof.mark("fc1");
-        glu(w.b, w.a, n, F);
-        prof.mark("glu");
-        fc2.run(w.a, w.b, n, w.scratch.ptr);
+        fc2.run(w.a, w.a, n, w.scratch.ptr, w.b);
         prof.mark("fc2");
         add(w.x, w.a, n, D, {table + 5 * D, tags});
         prof.mark("residual");
