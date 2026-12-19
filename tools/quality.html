@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>H3 Image · RTX 5080</title>
+<style>
+* {box-sizing:border-box}
+body {background:#101417;color:#d4dbde;font:15px/1.5 system-ui,sans-serif;margin:2vw auto;padding:0 2vw;max-width:2000px}
+header,nav,h2 {display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+header,h2 {justify-content:space-between}
+h1 {font-size:22px;margin:0}
+nav {margin:16px 0}
+button {color:inherit;background:#21282c;padding:7px 16px;border:1px solid #374246;border-radius:7px;cursor:pointer;font:inherit}
+button[aria-pressed=true] {background:#b2e2ca;color:#122a22;border-color:transparent}
+main {display:grid;grid-auto-columns:1fr;grid-auto-flow:column;gap:1.3vw}
+article {min-width:0}
+h2 {font-size:15px;margin:0 0 8px}
+a,summary {color:#a6d8c1;font-weight:400;cursor:pointer}
+span,p {color:#a9b3bb}
+p {margin:7px 0 14px}
+figure {margin:0;background:#090c0f;display:grid;place-items:center;height:min(35vh,24vw);border-radius:6px;overflow:hidden}
+img {display:block;max-width:100%;max-height:min(35vh,24vw);cursor:crosshair}
+canvas {display:block;margin-top:10px;width:100%;border-radius:6px}
+details {margin-top:18px}
+@media(max-width:750px){main{display:block}article{margin-bottom:20px}figure{height:auto}img{max-height:55vh}}
+</style>
+<header><h1>MiniMax H3 Image　<span>RTX 5080</span></h1><span id="size"></span></header>
+<nav></nav>
+<p>点击上图查看下方 100% 局部。本地两张使用相同 seed，取景联动。<span id="api">官方图独立取景。</span></p>
+<main></main>
+<details><summary>查看固定 prompt</summary><p id="prompt"></p></details>
+<script>
+const scenes = __DATA__;
+document.querySelector("#api").hidden = scenes[0].images.length === 2;
+const main = document.querySelector("main");
+const nav = document.querySelector("nav");
+let views = [];
+function paint() {
+  for (const {img, canvas, point} of views) {
+    if (!img.naturalWidth) continue;
+    const w = canvas.width = Math.min(img.naturalWidth, canvas.clientWidth);
+    const h = canvas.height = Math.min(img.naturalHeight, Math.round(w * .66));
+    const x = Math.max(0, Math.min(img.naturalWidth - w, Math.round(point[0]*img.naturalWidth-w/2)));
+    const y = Math.max(0, Math.min(img.naturalHeight - h, Math.round(point[1]*img.naturalHeight-h/2)));
+    canvas.getContext("2d").drawImage(img,x,y,w,h,0,0,w,h);
+  }
+}
+function select(index) {
+  const scene = scenes[index];
+  Array.from(nav.children).forEach((button,i) => button.setAttribute("aria-pressed",i===index));
+  document.querySelector("#size").textContent = scene.size.replace("x"," × ") + "　·　Local seed __SEED__";
+  document.querySelector("#prompt").textContent = scene.prompt;
+  main.replaceChildren();
+  views = scene.images.map(([title,src,point],i) => {
+    const el = document.createElement("article");
+    el.innerHTML = '<h2><b></b><a target="_blank" rel="noopener">原图 ↗</a></h2><figure><img></figure><canvas></canvas>';
+    el.querySelector("b").textContent = title;
+    el.querySelector("a").href = src;
+    const img = el.querySelector("img");
+    const local = scene.images.length === 2 || i > 0;
+    img.alt = title;
+    img.onload = paint;
+    img.onclick = event => {
+      const rect = img.getBoundingClientRect();
+      const pos = [(event.clientX-rect.x)/rect.width,(event.clientY-rect.y)/rect.height];
+      for (const v of views) if (v.local === local) v.point = pos;
+      paint();
+    };
+    img.src = src;
+    main.append(el);
+    return {img,local,point,canvas:el.querySelector("canvas")};
+  });
+}
+scenes.forEach((scene,index) => {
+  const button = document.createElement("button");
+  button.textContent = scene.title;
+  button.onclick = () => select(index);
+  nav.append(button);
+});
+window.addEventListener("resize",paint);
+select(0);
+</script>
+</html>

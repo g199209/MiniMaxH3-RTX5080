@@ -13,7 +13,7 @@ cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. Python is only used by the benchmark script.
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The benchmark and comparison scripts use Python 3.
 
 ## Models
 
@@ -65,17 +65,28 @@ build/h3 generate --prompt "The fox from Picture 1 sitting on the boat from Pict
   --ref fox.png --ref boat.jpg --seed 44 --count 1 -o at-sea.png
 ```
 
-- `--size` defaults to 1920x1088. Except for UHD, both dimensions must be multiples of 32 and at least 256. The pixel limit is 16 Mi pixels. Available VRAM and sequence length also constrain larger jobs.
+- `--size` defaults to 1920x1088. Except for UHD, both dimensions must be multiples of 32 and at least 256. The pixel limit is 20,000,000 pixels. Use `--size 5472x3072` for a native 16.81 MP canvas. Available VRAM and sequence length also constrain larger jobs.
 - Repeat `--ref` for PNG or JPEG inputs, in prompt order. Each reference is resized on a 32-pixel grid with a target short edge of 1024 and a maximum long edge of 2048.
 - `--count` defaults to four. Use an output directory (default `outputs/`) or pass `--count 1` to write one PNG. Seeds advance by one from `--seed`. If omitted, the CLI generates a starting seed and prints it. Pre-existing output files are rejected.
 - `--rng mt19937` keeps the original generator. Use `--rng philox` for channel-major Philox4x32-10 noise when checking an image against Tela.
+- The default applies a second NVFP4 projection to the activation quantization residual in the final DiT step. It also multiplies that last update by 1.15 to reduce grain. Use `--fast` to skip both changes and follow the checkpoint schedule exactly.
 - `--attention auto` is the default. At 4,096 or more total DiT tokens it uses NVFP4 in the middle 40 blocks and FP8 in the first 3 and last 7. Shorter sequences stay on FP8. Reference images contribute to the token count.
 - `--attention fp4` selects native NVFP4 attention for all 50 DiT blocks. This is the fastest UHD mode in the [eight-image benchmark](BENCHMARK.md). For fine patterns, distant architecture and other sensitive details, `--attention fp8` retains the previous cuDNN path. Changing precision can also change composition for the same seed.
 - `--profile` reports per-step latent RMS and CUDA event totals for the DiT. Standard runs report stage timings on stderr and output paths with seeds on stdout.
 
-The CLI computes conditioning once per invocation. When the VAE fits alongside all 50 DiT blocks with room for scratch buffers and desktop usage, `decode_schedule=per_seed` decodes each image immediately. The first file is ready as soon as its path and seed are printed. PNG encoding overlaps the next denoising pass. With less available VRAM, `decode_schedule=after_dit` keeps latents in host memory and decodes after releasing the DiT. This schedule also handles `--count 1`.
+The CLI computes conditioning once per invocation. When the VRAM budget allows room for the VAE, `decode_schedule=per_seed` decodes each image immediately. The first file is ready as soon as its path and seed are printed. PNG encoding overlaps the next denoising pass. At 8,192 or more tokens it can stream up to eight blocks through a shared device slot to make room for early decoding. With less available VRAM, `decode_schedule=after_dit` keeps latents in host memory and decodes after releasing the DiT. This schedule also handles `--count 1`.
 
-On the tested RTX 5080, four UHD images took about 29 s with the first PNG ready in about 11 s using per-seed decoding. See [the benchmark](BENCHMARK.md) for the test conditions and memory tradeoff.
+See [measurements](BENCHMARK.md) for stage timings and the tradeoff between first PNG latency and weight residency.
+
+## Compare image quality
+
+Run five fixed prompts at their original sizes with both modes. The prompts in [tests/prompts](tests/prompts) match the `revised_prompt` fields from MiniMax H3 Image. The local pairs use seed 2026 by default. The API sampled independently.
+
+```sh
+python3 tools/quality.py --output outputs/comparison
+```
+
+Open `outputs/comparison/index.html` and click on a preview to move the 100% crops. The two local crops move together. To add the official column, pass `--official DIR` with local copies of `detailed.png`, `portrait.png`, `still-life.png`, `landscape.png` and `large.png`. Matching JSON sidecars, if present, are checked for prompt agreement. Use `--report-only` to rebuild the page from the existing images and logs. The script makes no API requests.
 
 ## Implementation
 
