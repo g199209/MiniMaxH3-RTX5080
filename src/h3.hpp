@@ -115,7 +115,18 @@ constexpr float residual_scale = 16.f;
 void quant_residual(void *out, void *sc, const B *raw, const B *smooth, int m, int k);
 void gemm(B *out, const B *x, const B *w, int m, int n, int k, float beta = 0);
 void linear(Weights &, const string &, B *out, const B *x, int m, int n, int k, bool has_bias = false);
+void project_video_ada(float *, const B *, const B *, const float *, int, int);
+// Optional acceleration LoRA, separate from the rank-32 quantization residual.
+struct Adapter {
+    const B *down = nullptr, *up = nullptr;
+    int k = 0, n = 0, rank = 0;
+    float scale = 1;
+    Adapter() = default;
+    Adapter(Weights &, const File *, const string &, int, int);
+    void apply(B *, const B *, int, B *) const;
+};
 struct FP4 {
+    Adapter adapter;
     int k, n;
     void *weight, *scales;
     float alpha;

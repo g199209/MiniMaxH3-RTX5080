@@ -131,6 +131,38 @@ void linear(Weights &w, const string &p, B *out, const B *x, int m, int n, int k
     if (has_bias)
         bias(out, w.b(p + ".bias", n), m, n);
 }
+Adapter::Adapter(Weights &arena, const File *source, const string &name, int in, int out) : k(in), n(out) {
+    string prefix = "diffusion_model." + name;
+    if (!source->tensors.contains(prefix + ".lora_A.weight"))
+        prefix = name;
+    const auto &a = source->get(prefix + ".lora_A.weight");
+    const auto &b = source->get(prefix + ".lora_B.weight");
+    require(a.shape.size() == 2 && a.shape[1] == k && a.shape[0] == (n == 21504 ? 384 : 128) &&
+                b.shape == vector<int>{n, a.shape[0]},
+            "incompatible LoRA dimensions in " + prefix);
+    rank = a.shape[0];
+    if (source->tensors.contains(prefix + ".alpha"))
+        scale = source->scalar(prefix + ".alpha") / rank;
+    auto read = [&](const Tensor &t, size_t bytes) {
+        require(t.bytes == bytes && (t.dtype == "BF16" || t.dtype == "F16"),
+                "unsupported LoRA tensor " + prefix);
+        auto *ptr = static_cast<B *>(arena.alloc(bytes));
+        transfer(ptr, t.data, bytes);
+        if (t.dtype == "F16")
+            convert(ptr, ptr, bytes / 2, true);
+        return ptr;
+    };
+    down = read(a, 2ull * k * rank);
+    up = read(b, 2ull * n * rank);
+}
+void Adapter::apply(B *dst, const B *src, int m, B *tmp) const {
+    if (!down)
+        return;
+    gemm(tmp, src, down, m, rank, k);
+    float beta = 1;
+    blas(cublasGemmEx(ctx().bf, CUBLAS_OP_T, CUBLAS_OP_N, n, m, rank, &scale, up, CUDA_R_16BF, rank, tmp,
+                      CUDA_R_16BF, rank, &beta, dst, CUDA_R_16BF, n, CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT));
+}
 void fold_down(B *, const B *, int);
 FP4::FP4(Weights &w, const string &p, int in, int out, bool dit) : k(in), n(out) {
     weight = w.load(p + ".weight", n * k / 2);
@@ -160,6 +192,7 @@ Correction FP4::run(B *dst, const B *src, int m, void *scratch, B *activated, B 
     quant(scratch, sf, src, smooth, m, k, activated, extra);
     ctx().multiply(dst, scratch, sf, m, *this, refine ? (activated ? activated : src) : nullptr);
     if (down) {
+        adapter.apply(dst, activated ? activated : src, m, (B *)scratch);
         B *tmp = defer ? defer : (B *)scratch;
         gemm(tmp, activated ? activated : src, down, m, 32, k);
         if (defer)
@@ -174,6 +207,7 @@ Correction FP4::project_norm(B *dst, const B *hidden, const B *norm_weight, Mod 
     auto sf = (char *)scratch + size_t((m + 127) / 128 * 128) * k / 2;
     norm_pack(raw, scratch, sf, hidden, norm_weight, smooth, mod, m);
     ctx().multiply(dst, scratch, sf, m, *this, refine ? raw : nullptr);
+    adapter.apply(dst, raw, m, (B *)scratch);
     gemm(low, raw, down, m, 32, k);
     return {low, up};
 }

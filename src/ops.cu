@@ -455,3 +455,16 @@ void skip(B *x, const B *y, Mod mod, Correction branch, int n) {
 void norm_pack(B *dst, void *codes, void *sf, const B *x, const B *w, const B *smooth, Mod mod, int m) {
     norm_pack_kernel<<<m, 352>>>(dst, (uint64_t *)codes, (unsigned char *)sf, x, w, smooth, mod);
 }
+
+// The video checkpoint has a separate modulation for each (time, modality).
+__global__ void video_ada(float *out, const B *w, const B *b, const float *curves, int rows) {
+    int i = blockIdx.x * 256 + threadIdx.x;
+    float v = b[i];
+#pragma unroll
+    for (int j = 0; j < 8; ++j)
+        v = fmaf(float(w[8 * i + j]), curves[8 * blockIdx.y + j], v);
+    out[blockIdx.y * rows + i] = v;
+}
+void project_video_ada(float *out, const B *w, const B *b, const float *curves, int count, int rows) {
+    video_ada<<<dim3(rows / 256, count), 256>>>(out, w, b, curves, rows);
+}
