@@ -64,11 +64,9 @@ size_t available() {
 }
 } // namespace
 
-tela::model::Result sample(const Options &o, const tela::model::Request &r,
+tela::model::Result sample(const Options &o, const File &file, const tela::model::Request &r,
                            const std::function<void()> &start_decode_prep) {
     Timer timer;
-    File file(o.checkpoint);
-    validate(file);
     std::unique_ptr<File> adapter;
     if (!o.adapter.empty())
         adapter = std::make_unique<File>(o.adapter);

@@ -1,8 +1,11 @@
 #include "video.hpp"
+#include <array>
 #include <charconv>
 #include <fcntl.h>
+#include <future>
 #include <nlohmann/json.hpp>
 #include <random>
+#include <span>
 #include <spawn.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
@@ -96,14 +99,12 @@ Options parse(int argc, char **argv) {
         else
             throw std::runtime_error("unknown video option " + key);
     }
-    if (o.fast_preview) {
-        if (!size_given) {
-            o.width = 448;
-            o.height = 256;
-        }
-        if (!attention_given)
-            o.attention = AttentionMode::FP4;
+    if (o.fast_preview && !size_given) {
+        o.width = 448;
+        o.height = 256;
     }
+    if (!attention_given && (o.fast_preview || o.model.empty() || o.model == "sulphur-3-ref2va"))
+        o.attention = AttentionMode::FP4;
     if (o.output.empty())
         o.output = o.fast_preview ? "preview.mp4" : "output.mp4";
     require(!o.prompt.empty(), "--prompt is required");
@@ -376,7 +377,8 @@ int run(int argc, char **argv) {
                "[--schedule base|flex|turbo]\n"
                "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] "
                "[-o FILE.mp4]\n"
-               "Default: sulphur-3-ref2va, Flex 6 steps, 1344x768, 5 s at 24 fps, output.mp4\n"
+               "Default: sulphur-3-ref2va, Flex 6 steps, FP4 attention, 1344x768, 5 s at 24 fps, output.mp4\n"
+               "Prefers sulphur-3-ref2va-flex.h3 when installed. Use --lora flex for runtime Flex.\n"
                "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
                "Explicit options override preset defaults. Duration and audio are unchanged.\n";
         return 0;
@@ -385,19 +387,31 @@ int run(int argc, char **argv) {
     Timer total, stage;
     auto o = parse(argc, argv);
     resolve(o);
-    validate(File(o.checkpoint));
+    File checkpoint(o.checkpoint);
+    validate(checkpoint);
+    auto cp = paths(o);
+    // Issue the first Qwen reads while CUDA and the media inputs initialize.
+    auto encoder_reads = std::async(std::launch::async, [&] {
+        File qwen(cp.text_encoder);
+        if (!o.pictures.empty() || !o.first.empty() || !o.last.empty() || !o.guides.empty())
+            qwen.warm("visual.");
+        qwen.warm("model.layers.0.");
+    });
     cudaDeviceProp prop{};
     gpu(cudaGetDeviceProperties(&prop, 0));
     require(prop.major == 12 && prop.minor == 0, "video requires SM120");
+    auto attention = o.attention == AttentionMode::Auto  ? "auto"
+                     : o.attention == AttentionMode::FP4 ? "fp4"
+                                                         : "fp8";
     std::cerr << "model=" << o.checkpoint.filename() << " adapter=" << o.adapter.filename()
-              << " schedule=" << o.schedule << " steps=" << o.steps << " seed=" << o.seed << "\n";
+              << " schedule=" << o.schedule << " steps=" << o.steps << " seed=" << o.seed
+              << " attention=" << attention << "\n";
     Inputs inputs(o);
     auto &in = inputs.in;
     auto g = av::geometry(in, o.pack, &inputs.keys);
     require(int64_t(g.width / 32) * (g.height / 32) * g.video_t <= 131072, "video exceeds token budget");
     std::cerr << "canvas=" << g.width << "x" << g.height << " frames=" << g.frames
               << " output_frames=" << in.frames << "\n";
-    auto cp = paths(o);
     av::Codecs codecs(cp);
     codecs.configure(*cp.vram_budget, false);
     tela::Arena arena;
@@ -406,7 +420,14 @@ int run(int argc, char **argv) {
     stage.log("init");
     codecs.start_prep(in, g, true, !o.silent);
     e.prompt = encode(cp, in, g, inputs.keys);
+    encoder_reads.get();
     stage.log("text");
+    std::future<void> refiner_reads;
+    if (!inputs.keys.empty() || in.sheet_count || in.guide_count)
+        refiner_reads = std::async(std::launch::async, [&] {
+            checkpoint.warm("condition_proj.");
+            checkpoint.warm("token_refiner.");
+        });
     e.sheets = codecs.encode_sheets(in, g, arena, nullptr);
     e.keyframes = codecs.encode_keyframes(inputs.keys, g, arena, nullptr);
     e.guides = codecs.encode_guides(in, g, arena, nullptr);
@@ -415,11 +436,13 @@ int run(int argc, char **argv) {
     codecs.finish_encode();
     arena.release();
     auto request = av::pack(e, in, o.pack);
+    if (refiner_reads.valid())
+        refiner_reads.get();
     stage.log("pack");
     // Keep decoder reads off the DiT loading path. The guard drains pending
     // CPU work on error, and decode consumes the prefetched weights on success.
     av::Codecs::PrefetchGuard decoders;
-    auto result = sample(o, request, [&] {
+    auto result = sample(o, checkpoint, request, [&] {
         constexpr std::array stages{av::Stage::video_dec, av::Stage::audio_dec};
         decoders = codecs.prefetch(std::span(stages).first(o.silent || o.reuse_audio ? 1 : 2));
     });

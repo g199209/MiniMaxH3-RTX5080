@@ -18,5 +18,6 @@ void resolve(Options &);
 void validate(const File &);
 int convert_model(int, char **);
 int run(int, char **);
-tela::model::Result sample(const Options &, const tela::model::Request &, const std::function<void()> &);
+tela::model::Result sample(const Options &, const File &, const tela::model::Request &,
+                           const std::function<void()> &);
 } // namespace video

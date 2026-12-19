@@ -6,10 +6,12 @@ Both presets use **Sulphur-3 Ref2VA** for text, first/last frames and references
 
 | Preset | Size | LoRA | Steps | Attention | Output |
 |---|---|---|---:|---|---|
-| Default | 1344×768 | Pika Flex Ref2VA | 6 | auto | `output.mp4` |
+| Default | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
 | `--fast-preview` | 448×256 | Ref2VA Turbo | 2 | FP4 | `preview.mp4` |
 
 Use a preview to check the subject, action and camera motion. It preserves the duration, frame rate and audio mode. Composition and sound can change when rendering at full size with the same seed. Explicit options take precedence in either order. For example, use `--fast-preview --size 256x448` for portrait or `--fast-preview --steps 4` for the Turbo adapter's original step count. A different `--lora` or `--schedule` selects its own step count unless you pass `--steps`.
+
+The full-size preset uses [folded Flex](#offline-conversion) when installed. With only the portable checkpoint it loads the Flex adapter at runtime. To reproduce the earlier full-size preset, use `--lora flex --attention auto`. Preview keeps the runtime Turbo adapter for motion and detail.
 
 ```sh
 build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
@@ -30,6 +32,7 @@ models/video/
     minimax_h3_audio_vae_fp32.safetensors
   diffusion_models/
     sulphur-3-ref2va-nvfp4.safetensors
+    sulphur-3-ref2va-flex.h3  (optional, accelerates the full-size preset)
   loras/
     pika_h3_flex_ref2va_v1_bf16.safetensors
     minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors
@@ -76,8 +79,20 @@ build/h3 video --model singularity --ref scene.jpg --lora turbo \
 
 The common runtime consumes self-contained NVFP4 with E2M1 codes, group size 16, E4M3 scales, a smooth factor per input channel and rank-32 BF16 corrections. The four main projections per transformer block are quantized. The refiner and heads use floating point. Use pruned Comfy BF16 or INT8 ConvRot sources. Native NVFP4 models already conforming to this layout need no conversion.
 
+For the two Sulphur-3 Ref2VA presets, convert the BF16 source twice. The second command folds Pika Flex **before** NVFP4 quantization, then packs the file for SM120. The resulting checkpoint takes another 12.83 GB. It can change the scene at a fixed seed.
+
 ```sh
 build/h3 convert --input s3_ref2va.safetensors -o models/video/diffusion_models/sulphur-3-ref2va-nvfp4.safetensors
+build/h3 convert --input s3_ref2va.safetensors \
+  --fold models/video/loras/pika_h3_flex_ref2va_v1_bf16.safetensors \
+  -o models/video/diffusion_models/sulphur-3-ref2va-flex.h3
+```
+
+Only the regular `sulphur-3-ref2va` preset looks up this exact folded filename. It skips the runtime adapter. Explicit `--lora` or `--schedule` bypasses this lookup. When selecting a folded file by path, pass its schedule explicitly.
+
+Other examples
+
+```sh
 build/h3 convert --input s3.safetensors -o models/video/diffusion_models/sulphur-3-nvfp4.safetensors
 
 build/h3 convert --input minimax_h3_fl2va_pruned_int8_convrot.safetensors \

@@ -61,6 +61,15 @@ void resolve(Options &o) {
         o.checkpoint = o.root / "diffusion_models" / (names.at(o.model) + ".safetensors");
     else
         o.checkpoint = o.model;
+    // Turbo is more sensitive to folding at two steps. Keep it dynamic.
+    // Explicit --lora and --schedule always operate on the requested base.
+    if (o.model == "sulphur-3-ref2va" && !o.fast_preview && o.adapter.empty() && o.schedule.empty()) {
+        auto folded = o.checkpoint.parent_path() / "sulphur-3-ref2va-flex.h3";
+        if (fs::is_regular_file(folded)) {
+            o.checkpoint = folded;
+            o.schedule = "flex";
+        }
+    }
     require(fs::is_regular_file(o.checkpoint), "missing video checkpoint: " + o.checkpoint.string());
     if (o.model == "fl2va" || o.model == "sulphur-3")
         require(!reference, "use a reference-capable checkpoint for --ref");
