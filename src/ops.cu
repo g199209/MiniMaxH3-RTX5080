@@ -376,7 +376,7 @@ void expand(B *out, const FP4 &f) {
 }
 namespace {
 __global__ void prepare8(unsigned *dst, const B *src, const B *qn, const B *kn, const float2 *rope, int n,
-                         const B *low, const B *up) {
+                         const B *low, const B *up, int stride) {
     __shared__ float corr[16 * 128];
     int lane = threadIdx.x % 32, which = blockIdx.x / 56, h = blockIdx.x % 56;
     if (low) {
@@ -414,7 +414,7 @@ __global__ void prepare8(unsigned *dst, const B *src, const B *qn, const B *kn, 
                 v[j] = a;
             }
         }
-        dst[((which * n + row) * 56 + h) * 32 + lane] =
+        dst[((which * stride + row) * 56 + h) * 32 + lane] =
             __nv_fp8x4_e4m3(make_float4(v[0], v[1], v[2], v[3])).__x;
     }
 }
@@ -434,10 +434,19 @@ __global__ void widen8(B *out, const __nv_fp8x4_e4m3 *in, int count) {
 } // namespace
 void attn4(B *, void *, const void *, int);
 void attn8(void *, void *, void *, void *, int);
+void prepare_dit_qkv(B *buf, const B *src, const B *qn, const B *kn, const float2 *rope, int n, int stride,
+                     int start, Correction extra) {
+    auto *p = reinterpret_cast<unsigned char *>(buf) + size_t(start) * 7168;
+    prepare8<<<dim3(168, (n + 15) / 16), 128>>>(reinterpret_cast<unsigned *>(p), src, qn, kn, rope + 48 * start,
+                                                n, extra.low, extra.up, stride);
+}
 void dit_attn(B *out, B *src, B *buf, const B *qn, const B *kn, const float2 *r, int n, Correction extra,
               bool fp4) {
+    prepare_dit_qkv(buf, src, qn, kn, r, n, n, 0, extra);
+    attend_dit_qkv(out, src, buf, n, fp4);
+}
+void attend_dit_qkv(B *out, B *src, B *buf, int n, bool fp4) {
     auto *p = (unsigned char *)buf;
-    prepare8<<<dim3(168, (n + 15) / 16), 128>>>((unsigned *)p, src, qn, kn, r, n, extra.low, extra.up);
     if (fp4) {
         attn4(out, src, p, n);
         gpu(cudaGetLastError());

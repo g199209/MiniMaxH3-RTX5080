@@ -73,7 +73,7 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
         adapter = std::make_unique<File>(o.adapter);
     const auto &layout = r.layout;
     int n = layout.rows, m = (n + 127) / 128 * 128, nt = layout.tags.size();
-    require(n > nt && n <= 65536 && nt > 0 && r.text.size() == size_t(nt) * 5120,
+    require(n > nt && n <= 131072 && nt > 0 && r.text.size() == size_t(nt) * 5120,
             "unsupported sequence length or text width");
     require(r.mask_video.empty() && r.mask_audio.empty(), "unsupported latent mask");
     const size_t nv = r.video.size(), na = r.audio.size(), count = nv + na;
@@ -83,7 +83,7 @@ tela::model::Result sample(const Options &o, const tela::model::Request &r) {
               << " audio_ticks=" << r.audio_t << "\n";
     // Four distinct times suffice for noisy video/text, noisy audio and clean AV references.
     Prefetch prefetch(file, "blocks.", blocks);
-    Work w(m, nt, 4);
+    Work w(m, nt, 4, 16384);
     Buffer text(2ull * nt * D);
     w.refine(file, text, r.text, adapter.get());
     auto rope = rotations(file, layout);

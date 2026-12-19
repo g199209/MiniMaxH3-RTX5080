@@ -38,14 +38,19 @@ struct Profile {
     }
 };
 struct Work {
+    int chunk;
     Buffer hidden, large, medium, small, scratch, ada;
     B *x, *a, *b, *c;
     // The BF16 refiner processes text rows only. Full-sequence attention
     // uses FP8 QKV and shares its buffer with the BF16 SwiGLU output.
-    Work(int m, int text_rows, int timesteps = 1)
-        : hidden(2ull * m * D), large(4ull * m * F), medium(std::max(6ull * text_rows * A, 2ull * m * F)),
-          small(2ull * m * A), scratch(size_t(m) * F / 16 * 9), ada(timesteps * 3 * 6 * D * 4), x(hidden.at()),
-          a(large.at()), b(medium.at()), c(small.at()) {}
+    // Share storage between full-sequence attention and bounded MLP/QKV projections.
+    // Text refiner projections still run on all text rows at once.
+    Work(int m, int text_rows, int timesteps = 1, int tile = 0)
+        : chunk(tile ? std::min(m, std::max(tile, (text_rows + 127) / 128 * 128)) : m), hidden(2ull * m * D),
+          large(std::max<size_t>(4ull * chunk * F, fp4_workspace_bytes(m))),
+          medium(std::max({6ull * text_rows * A, 2ull * chunk * F, 3ull * m * A})), small(2ull * m * A),
+          scratch(size_t(chunk) * F / 16 * 9), ada(timesteps * 3 * 6 * D * 4), x(hidden.at()), a(large.at()),
+          b(medium.at()), c(small.at()) {}
     void refine(const File &f, Buffer &text, const vector<B> &src, const File *adapter = nullptr) {
         int n = src.size() / 5120;
         Weights w(f, (adapter ? 1728 : 1536) * MiB);
@@ -102,19 +107,34 @@ struct Layer {
             project_video_ada(table, static_cast<const B *>(adaWeight), adaBias, curve, times, 18 * D);
         else
             project_ada(table, adaWeight, adaBias, curve, 3, step);
-        auto corr = q.project_norm(w.a, w.x, norm1, {table, tags}, n, w.scratch.ptr, w.b, w.c, refine);
+        for (int start = 0; start < n; start += w.chunk) {
+            int len = std::min(n - start, w.chunk);
+            // The attention destination is free until all QKV chunks are packed.
+            // Keep the raw activation and rank-32 branch disjoint inside it.
+            auto corr = q.project_norm(w.a, w.x + size_t(start) * D, norm1, {table, tags + start}, len,
+                                       w.scratch.ptr, w.c, w.c + size_t(len) * D, refine);
+            prepare_dit_qkv(w.b, w.a, qn, kn, r, len, n, start, corr);
+        }
         prof.mark("qkv");
-        dit_attn(w.c, w.a, w.b, qn, kn, r, n, corr, fp4);
+        attend_dit_qkv(w.c, w.a, w.b, n, fp4);
         prof.mark("attn");
-        auto proj = o.run(w.b, w.c, n, w.scratch.ptr, nullptr, w.a, {}, refine);
+        for (int start = 0; start < n; start += w.chunk) {
+            int len = std::min(n - start, w.chunk);
+            auto proj = o.run(w.b, w.c + size_t(start) * A, len, w.scratch.ptr, nullptr, w.a, {}, refine);
+            skip(w.x + size_t(start) * D, w.b, {table + 2 * D, tags + start}, proj, len);
+        }
         prof.mark("out");
-        skip(w.x, w.b, {table + 2 * D, tags}, proj, n);
-        auto ff = fc1.project_norm(w.a, w.x, norm2, {table + 3 * D, tags}, n, w.scratch.ptr, w.b, w.c, refine);
-        prof.mark("fc1");
-        auto residual = fc2.run(w.a, w.a, n, w.scratch.ptr, w.b, w.c, ff, refine);
-        prof.mark("fc2");
-        skip(w.x, w.a, {table + 5 * D, tags}, residual, n);
-        prof.mark("residual");
+        for (int start = 0; start < n; start += w.chunk) {
+            int len = std::min(n - start, w.chunk);
+            auto *hidden = w.x + size_t(start) * D;
+            auto ff = fc1.project_norm(w.a, hidden, norm2, {table + 3 * D, tags + start}, len, w.scratch.ptr,
+                                       w.b, w.c, refine);
+            prof.mark("fc1");
+            auto residual = fc2.run(w.a, w.a, len, w.scratch.ptr, w.b, w.c, ff, refine);
+            prof.mark("fc2");
+            skip(hidden, w.a, {table + 5 * D, tags + start}, residual, len);
+            prof.mark("residual");
+        }
     }
 };
 // Store evenly spaced layers in host memory. A single device slot is

@@ -316,8 +316,10 @@ void packall(QTile *q, KV *kv, const void *data, int n, int t) {
 }
 
 } // namespace
-// Recycle the consumed BF16 QKV buffer. For n >= 64, packed tiles
-// plus the per-head centers fit inside 3*n*7168 BF16 elements.
+// Packed Q, K and V tiles followed by one mean vector per head.
+size_t fp4_workspace_bytes(int n) {
+    return 56ull * ((n + 63) / 64) * (sizeof(QTile) + sizeof(KV)) + 56 * 128 * sizeof(float);
+}
 void attn4(__nv_bfloat16 *out, void *workspace, const void *data, int n) {
     int tiles = (n + 63) / 64;
     auto *q = (QTile *)workspace;

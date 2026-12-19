@@ -366,7 +366,7 @@ int run(int argc, char **argv) {
     Inputs inputs(o);
     auto &in = inputs.in;
     auto g = av::geometry(in, o.pack, &inputs.keys);
-    require(int64_t(g.width / 32) * (g.height / 32) * g.video_t <= 65536, "video exceeds token budget");
+    require(int64_t(g.width / 32) * (g.height / 32) * g.video_t <= 131072, "video exceeds token budget");
     std::cerr << "canvas=" << g.width << "x" << g.height << " frames=" << g.frames
               << " output_frames=" << in.frames << "\n";
     auto cp = paths(o);

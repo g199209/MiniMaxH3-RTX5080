@@ -80,6 +80,17 @@ void test_flash4() {
         for (auto &v : x)
             v = normal(rng);
         auto got = run();
+        // A tail chunk still writes into the complete K and V planes.
+        auto raw = upload(x);
+        Buffer packed(fp4_workspace_bytes(n));
+        for (int start = 0; start < n; start += 64) {
+            auto *tile = raw.at() + 3 * start * a;
+            prepare_dit_qkv(work.at(), tile, weights.at(), weights.at(), rope.at<float2>(),
+                            std::min(n - start, 64), n, start, {});
+        }
+        attend_dit_qkv(out.at(), packed.at(), work.at(), n, true);
+        auto tiled = download(out.at(), n * a);
+        require(std::memcmp(got.data(), tiled.data(), out.bytes) == 0, "tiled QKV changed dense attention");
         auto at = [&](int row, int part, int h) { return x.data() + (row * 3 + part) * a + h * d; };
         auto inv = [](const B *row) {
             float sum = 0;
