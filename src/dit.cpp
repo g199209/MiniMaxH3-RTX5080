@@ -1,7 +1,6 @@
 #include "h3.hpp"
 #include <nvml.h>
 #include <random>
-void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int);
 namespace {
 constexpr int D = 5376, F = 14336, A = 7168, blocks = 50;
 constexpr size_t slot = 216 * MiB;

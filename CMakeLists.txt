@@ -1,37 +1,55 @@
 cmake_minimum_required(VERSION 3.25)
 project(h3 LANGUAGES CXX CUDA)
+
 set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_STANDARD 20)
+set(CMAKE_CUDA_STANDARD_REQUIRED ON)
 set(CMAKE_CUDA_ARCHITECTURES 120-real)
+
 find_package(CUDAToolkit 13.3 REQUIRED)
 find_package(nlohmann_json 3.11 REQUIRED)
 find_package(ICU REQUIRED COMPONENTS uc i18n)
 find_package(PNG REQUIRED)
 find_package(JPEG REQUIRED)
+find_package(Threads REQUIRED)
 find_library(CUDNN cudnn REQUIRED)
+get_filename_component(CUDNN_LIBDIR "${CUDNN}" DIRECTORY)
+set(CMAKE_BUILD_RPATH "${CUDNN_LIBDIR};${CUDAToolkit_LIBRARY_DIR}")
+
 include(FetchContent)
 FetchContent_Declare(frontend
- URL https://codeload.github.com/NVIDIA/cudnn-frontend/tar.gz/refs/tags/v1.19.1
- URL_HASH SHA256=532724b8dad2c7a494ab30b41430b2ad4696ffb45e3785941d5dbf060468717d
- SOURCE_SUBDIR headers_only)
+    URL https://codeload.github.com/NVIDIA/cudnn-frontend/tar.gz/refs/tags/v1.19.1
+    URL_HASH SHA256=532724b8dad2c7a494ab30b41430b2ad4696ffb45e3785941d5dbf060468717d
+    SOURCE_SUBDIR headers_only)
 FetchContent_MakeAvailable(frontend)
-set(CMAKE_BUILD_RPATH "/usr/lib/${CMAKE_LIBRARY_ARCHITECTURE};${CUDAToolkit_LIBRARY_DIR}")
-add_library(h3core STATIC src/attention.cpp src/ops.cu src/weights.cpp)
+
+# Keep the builder's checkout and dependency paths out of __FILE__ strings.
+foreach(root IN ITEMS "${PROJECT_SOURCE_DIR}" "${PROJECT_BINARY_DIR}" "${frontend_SOURCE_DIR}")
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-ffile-prefix-map=${root}=.>")
+endforeach()
+
+add_library(h3core STATIC
+    src/attention.cpp src/ops.cu src/weights.cpp src/linear.cpp
+    src/text.cpp src/prompt.cpp src/dit.cpp src/decode.cpp src/reference.cu src/image.cpp)
 target_include_directories(h3core SYSTEM PRIVATE ${frontend_SOURCE_DIR}/include)
 target_include_directories(h3core PUBLIC src)
-target_link_libraries(h3core PUBLIC CUDA::nvml CUDA::nvrtc CUDA::cuda_driver CUDA::cudart CUDA::cublasLt CUDA::cublas ${CUDNN} nlohmann_json::nlohmann_json ICU::uc ICU::i18n PNG::PNG JPEG::JPEG)
+target_link_libraries(h3core PUBLIC CUDA::nvml CUDA::nvrtc CUDA::cuda_driver CUDA::cudart
+    CUDA::cublasLt CUDA::cublas ${CUDNN} nlohmann_json::nlohmann_json
+    ICU::uc ICU::i18n PNG::PNG JPEG::JPEG Threads::Threads)
 set_source_files_properties(src/attention.cpp PROPERTIES COMPILE_OPTIONS "-O1")
-target_sources(h3core PRIVATE src/linear.cpp)
-enable_testing()
-add_executable(test_ops tests/ops.cpp)
-target_link_libraries(test_ops PRIVATE h3core)
-add_test(NAME ops COMMAND test_ops)
-target_sources(h3core PRIVATE src/text.cpp src/prompt.cpp)
 
-add_executable(test_encoder EXCLUDE_FROM_ALL tests/encoder.cpp)
-target_link_libraries(test_encoder PRIVATE h3core)
-target_sources(h3core PRIVATE src/dit.cpp)
-target_sources(h3core PRIVATE src/decode.cpp)
-target_sources(h3core PRIVATE src/reference.cu src/image.cpp)
 add_executable(h3 src/main.cpp)
 target_link_libraries(h3 PRIVATE h3core)
+
+include(CTest)
+if(BUILD_TESTING)
+    add_executable(test_ops tests/ops.cpp)
+    target_link_libraries(test_ops PRIVATE h3core)
+    add_test(NAME ops COMMAND test_ops)
+    add_test(NAME help COMMAND h3 --help)
+    add_test(NAME invalid_count COMMAND h3 generate --prompt test --count 0)
+    set_tests_properties(invalid_count PROPERTIES WILL_FAIL TRUE)
+    add_executable(test_encoder EXCLUDE_FROM_ALL tests/encoder.cpp)
+    target_link_libraries(test_encoder PRIVATE h3core)
+endif()

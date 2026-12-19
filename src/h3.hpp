@@ -157,3 +157,5 @@ void project_ada(float *, const void *, const B *, const float *, int, int);
 void expand(B *, const FP4 &);
 
 void transfer(void *, const char *, size_t);
+void dit_attn(B *, B *, B *, const B *, const B *, const float2 *, int);
+Image read_image(const fs::path &);

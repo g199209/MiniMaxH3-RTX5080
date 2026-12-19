@@ -71,7 +71,6 @@ void save(const Image &img, const fs::path &p) {
         throw std::runtime_error(out.message);
 }
 } // namespace
-Image read_image(const fs::path &);
 int main(int argc, char **argv) try {
     if (argc == 1 || std::string_view(argv[1]) == "--help" || (argc == 3 && string(argv[2]) == "--help")) {
         std::cout << "h3 generate --prompt TEXT [--models DIR] [--ref IMAGE ...] [--size 1920x1088]\n"
