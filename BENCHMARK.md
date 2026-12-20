@@ -2,6 +2,14 @@
 
 ## Video inference
 
+### MP4 export
+
+The current CLI defaults to AV1 NVENC P5 at CQ 24. The five-second fox clip at 1344×768 and seed 2026 produced a 5.59 MB MP4, with 0.675 s in encoding and muxing. The previous encoder sweep measured a mean VMAF of 97.70 at this setting on the same shot. Quality targets vary by scene.
+
+The sweep compared encoders against the original 120 RGB frames converted to YUV420P, with identical AAC audio. At a mean VMAF target of 98, HEVC CQ 18 scored 98.17 at 7.87 MB and AV1 CQ 23.46 scored 98.16 at 6.03 MB. Median export times over 12 alternating runs after warmup were 495 ms and 565 ms respectively. Both used P5 and the [VBR settings](VIDEO.md#video-encoding) in the CLI.
+
+The video timings below predate the switch to AV1 and used H.264 NVENC.
+
 ### Current defaults and remaining costs
 
 With the same fox input and seed 2026, the default six-step Flex process took 47.74 s versus 55.73 s with `--no-step-reuse`. The full run went first. The default, full and preview MP4s each matched the corresponding earlier result byte for byte.

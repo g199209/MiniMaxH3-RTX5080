@@ -1,6 +1,6 @@
 # Local H3 video
 
-Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS H.264 MP4 with 32 kHz stereo AAC. The CLI calls ffmpeg for media I/O and uses NVENC by default. Select `--encoder x264` for CPU encoding. Use a fresh output name for each invocation.
+Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS AV1 MP4 with 32 kHz stereo AAC. Use a fresh output name for each invocation.
 
 All three modes use **Sulphur-3 Ref2VA** for text, first/last frames and references.
 
@@ -18,6 +18,19 @@ Both full-size modes use [folded Flex](#offline-conversion) when installed. With
 build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 ```
+
+### Video encoding
+
+Every video mode uses external `ffmpeg` on PATH to encode RGB frames, encode stereo audio at 192 kbps unless `--silent` is set, and mux the MP4. Audio and video references use `ffmpeg` for decoding. Video references also use `ffprobe` to inspect streams. The CLI checks the selected encoders in `ffmpeg -hide_banner -encoders` before inference. The NVIDIA driver must also support the chosen NVENC codec.
+
+| Option | FFmpeg encoder | Preset | Default quality |
+|---|---|---|---|
+| `--encoder av1` (default) | `av1_nvenc` | P5 | CQ 24 |
+| `--encoder hevc` | `hevc_nvenc` | P5 | CQ 18 |
+| `--encoder h264` or legacy `--encoder nvenc` | `h264_nvenc` | P5 | CQ 17 |
+| `--encoder x264` | `libx264` (CPU) | fast | CRF 17 |
+
+Use `--cq N` with NVENC for a custom quality target. Fractional values are accepted in the range 1–63 for AV1 and 1–51 for HEVC and H.264. AV1 and HEVC use VBR with a 100 Mbps ceiling and a 200 Mbit buffer. All modes use 8-bit `yuv420p` and MP4 fast start.
 
 ### Step reuse
 
@@ -153,7 +166,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint and both adapters. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
 
 ## Comparing performance and quality
 

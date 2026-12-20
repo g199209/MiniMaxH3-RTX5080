@@ -9,7 +9,8 @@ struct Options {
     string prompt, model, schedule;
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
-    bool fast_preview = false, reuse_audio = false, silent = false, profile = false, nvenc = true;
+    bool fast_preview = false, reuse_audio = false, silent = false, profile = false;
+    string encoder = "av1_nvenc", cq;
     StepReuse step_reuse = StepReuse::Auto;
     // Evaluate after resolving the adapter, schedule and step count.
     bool reuse_steps() const {

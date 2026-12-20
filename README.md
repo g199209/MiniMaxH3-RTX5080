@@ -3,7 +3,7 @@
 A one-shot Linux CLI for local MiniMax H3 image and video generation on the 16 GB RTX 5080. The C++ and CUDA runtime shares its streamed Qwen3-VL encoder, NVFP4 rank-32 transformer projections and dense attention kernels across both workloads.
 
 - `h3 generate` produces RGB PNG images from text and optional image references.
-- [`h3 video`](VIDEO.md) produces an H.264 MP4 with synchronized stereo AAC. It accepts text, opening and closing frames and image, video and audio references.
+- [`h3 video`](VIDEO.md) produces an MP4 with AV1 NVENC (CQ 24) and synchronized stereo AAC by default. It accepts text, opening and closing frames and image, video and audio references.
   The default is Sulphur-3 Ref2VA with Pika Flex and step reuse at 1344×768. Use `--no-step-reuse` for full evaluation or `--fast-preview` for a 448×256 Turbo draft with the same duration and audio settings.
 - [`h3 convert`](VIDEO.md#offline-conversion) converts supported video weights and can fold acceleration LoRAs before quantization.
 
@@ -18,7 +18,9 @@ cmake --build build -j 4
 ctest --test-dir build --output-on-failure
 ```
 
-CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The video build additionally fetches [Tela v0.5.20](https://github.com/sfumato-ai/tela/tree/v0.5.20) at a pinned commit and statically links H3 components. For offline builds pass `-DFETCHCONTENT_SOURCE_DIR_TELA=...` with the Tela repository root. Use `-DH3_VIDEO=OFF` for an image-only build. Video media I/O uses ffmpeg and ffprobe on PATH. Benchmarking, comparison and optional checkpoint preparation use Python 3.
+CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The video build additionally fetches [Tela v0.5.20](https://github.com/sfumato-ai/tela/tree/v0.5.20) at a pinned commit and statically links H3 components. For offline builds pass `-DFETCHCONTENT_SOURCE_DIR_TELA=...` with the Tela repository root. Use `-DH3_VIDEO=OFF` for an image-only build. Benchmarking, comparison and optional checkpoint preparation use Python 3.
+
+Video export requires an external `ffmpeg` on PATH with the [selected encoder](VIDEO.md#video-encoding). The default needs `av1_nvenc` and `aac`. Video references also require `ffprobe`. Image generation and offline model conversion work without either executable.
 
 ## Image models
 

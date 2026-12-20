@@ -14,9 +14,11 @@ def probe(path):
     return {s["codec_type"]: s for s in json.loads(result)["streams"]}
 
 
-def check(path, silent, size):
+def check(path, silent, size, codec):
     streams = probe(path)
     video = streams["video"]
+    if video["codec_name"] != codec or video["pix_fmt"] != "yuv420p":
+        raise ValueError(f"Unexpected video codec or pixel format in {path}")
     if (video["width"], video["height"], video["r_frame_rate"], video["nb_frames"]) != (
             *size, "24/1", "48"):
         raise ValueError(f"Unexpected video stream in {path}")
@@ -24,7 +26,8 @@ def check(path, silent, size):
         raise ValueError(f"Unexpected audio mode in {path}")
     if not silent:
         audio = streams["audio"]
-        if audio["channels"] != 2 or audio["sample_rate"] != "32000" or abs(float(audio["duration"]) - 2) > .04:
+        if (audio["codec_name"] != "aac" or audio["channels"] != 2 or audio["sample_rate"] != "32000"
+                or abs(float(audio["duration"]) - 2) > .04):
             raise ValueError(f"Unexpected audio format in {path}")
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"], check=True)
 
@@ -52,11 +55,18 @@ def test(args, folder):
         if folded.is_file() and schedule == "flex" and "--lora" not in options:
             checkpoint, adapter = folded.name, 'adapter=""'
         attention = options[options.index("--attention") + 1] if "--attention" in options else "fp4"
+        mode = options[options.index("--encoder") + 1] if "--encoder" in options else "av1"
+        codec = "h264" if mode in ("x264", "nvenc") else mode
+        encoder = "libx264" if mode == "x264" else f"{codec}_nvenc"
+        cq = options[options.index("--cq") + 1] if "--cq" in options else {
+            "av1": "24", "hevc": "18", "h264": "17"}[codec]
+        quality = "crf=17" if mode == "x264" else f"cq={cq}"
         for expected in (f'model="{checkpoint}"', adapter, f'attention={attention}',
+                         f"encoder={encoder} {quality}",
                          f"schedule={schedule} steps={steps} ", f"step_reuse={'on' if reuse else 'off'}"):
             if expected not in result.stderr:
                 raise ValueError(f"Missing {expected} in {name}")
-        check(output, "--silent" in options, size or (448, 256))
+        check(output, "--silent" in options, size or (448, 256), codec)
         return output
 
     motion = "A kingfisher on a branch looks around and sings. A stream bubbles nearby."
@@ -68,11 +78,11 @@ def test(args, folder):
                        check=True)
         frames.append(frame)
     first, last = frames
-    render("start", motion, "--first-frame", first)
-    render("end", motion, "--last-frame", last, "--silent")
-    render("both", motion, "--first-frame", first, "--last-frame", last)
-    render("reuse", motion, "--ref", first, "--step-reuse")
-    render("full", motion, "--ref", first, "--no-step-reuse", reuse=False)
+    render("start", motion, "--first-frame", first, "--encoder", "hevc")
+    render("end", motion, "--last-frame", last, "--silent", "--encoder", "x264")
+    render("both", motion, "--first-frame", first, "--last-frame", last, "--encoder", "h264")
+    render("reuse", motion, "--ref", first, "--step-reuse", "--cq", "23.46", "--encoder", "av1")
+    render("full", motion, "--ref", first, "--no-step-reuse", "--encoder", "nvenc", reuse=False)
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
     render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2,
            reuse=False)

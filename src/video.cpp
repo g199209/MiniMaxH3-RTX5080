@@ -7,6 +7,7 @@
 #include <random>
 #include <span>
 #include <spawn.h>
+#include <sstream>
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,10 +15,10 @@
 namespace video {
 namespace {
 namespace av = tela::engine;
-template <class T> T number(std::string_view text) {
+template <class T> T number(std::string_view text, const char *message = "expected integer") {
     T value{};
     auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), value);
-    require(err == std::errc{} && end == text.end(), "expected integer");
+    require(err == std::errc{} && end == text.end(), message);
     return value;
 }
 
@@ -99,12 +100,26 @@ Options parse(int argc, char **argv) {
                                           : AttentionMode::Auto;
         } else if (key == "--encoder") {
             string mode = value();
-            require(mode == "nvenc" || mode == "x264", "expected nvenc or x264");
-            o.nvenc = mode == "nvenc";
+            if (mode == "nvenc")
+                mode = "h264"; // Compatibility with the original H.264-only NVENC option.
+            require(mode == "av1" || mode == "hevc" || mode == "h264" || mode == "x264",
+                    "expected --encoder av1, hevc, h264, nvenc or x264");
+            o.encoder = mode == "x264" ? "libx264" : mode + "_nvenc";
+        } else if (key == "--cq") {
+            o.cq = value();
+            require(!o.cq.empty(), "missing --cq value");
         } else if (key == "-o" || key == "--output")
             o.output = value();
         else
             throw std::runtime_error("unknown video option " + key);
+    }
+    if (!o.cq.empty()) {
+        require(o.encoder != "libx264", "--cq requires an NVENC encoder");
+        const double cq = number<double>(o.cq, "expected a numeric --cq value");
+        const int maximum = o.encoder == "av1_nvenc" ? 63 : 51;
+        require(cq >= 1 && cq <= maximum, "expected --cq in 1.." + to_string(maximum));
+    } else if (o.encoder != "libx264") {
+        o.cq = o.encoder == "av1_nvenc" ? "24" : o.encoder == "hevc_nvenc" ? "18" : "17";
     }
     require(!o.fast_preview || o.step_reuse != StepReuse::Enabled,
             "--step-reuse conflicts with --fast-preview");
@@ -219,7 +234,8 @@ template <typename T> vector<T> capture(vector<string> args, size_t limit) {
         reader.reset();
         throw;
     }
-    require(proc.wait() == 0 && bytes && bytes % sizeof(T) == 0, "failed to decode reference");
+    require(proc.wait() == 0 && bytes && bytes % sizeof(T) == 0,
+            "media command failed or returned invalid data");
     result.resize(bytes / sizeof(T));
     return result;
 }
@@ -303,6 +319,23 @@ struct Inputs {
     }
 };
 
+void check_encoders(const Options &o) {
+    auto listing = capture<char>({"ffmpeg", "-hide_banner", "-encoders"}, 1 << 20);
+    std::istringstream lines(string(listing.begin(), listing.end()));
+    bool video = false, audio = o.silent;
+    for (string line; std::getline(lines, line);) {
+        std::istringstream fields(line);
+        string flags, name;
+        if (fields >> flags >> name) {
+            video |= name == o.encoder;
+            audio |= name == "aac";
+        }
+    }
+    require(video,
+            "ffmpeg on PATH lacks " + o.encoder + ". Install a compatible FFmpeg or choose another --encoder.");
+    require(audio, "ffmpeg on PATH lacks aac. Install a compatible FFmpeg or use --silent.");
+}
+
 void save(const Options &o, const av::Decoded &out) {
     require(out.frame_count >= o.frames &&
                 out.frames.size() == size_t(out.frame_count) * out.width * out.height * 3,
@@ -338,9 +371,15 @@ void save(const Options &o, const av::Decoded &out) {
         cmd.insert(cmd.end(), {"-f", "f32le", "-ar", "32000", "-ac", "2", "-i", "pipe:3", "-c:a", "aac", "-b:a",
                                "192k", "-af", filters});
     }
-    cmd.insert(cmd.end(), {"-c:v", o.nvenc ? "h264_nvenc" : "libx264", "-pix_fmt", "yuv420p", "-preset",
-                           o.nvenc ? "p5" : "fast", o.nvenc ? "-cq" : "-crf", "17", "-movflags", "+faststart",
-                           fs::absolute(o.output).string()});
+    cmd.insert(cmd.end(), {"-c:v", o.encoder, "-pix_fmt", "yuv420p"});
+    if (o.encoder == "libx264") {
+        cmd.insert(cmd.end(), {"-preset", "fast", "-crf", "17"});
+    } else {
+        cmd.insert(cmd.end(), {"-preset", "p5", "-cq", o.cq});
+        if (o.encoder != "h264_nvenc")
+            cmd.insert(cmd.end(), {"-rc", "vbr", "-b:v", "0", "-maxrate", "100M", "-bufsize", "200M"});
+    }
+    cmd.insert(cmd.end(), {"-movflags", "+faststart", fs::absolute(o.output).string()});
     int pair[2];
     require(pipe2(pair, O_CLOEXEC) == 0, "pipe failed");
     Fd reader(pair[0]), writer(pair[1]);
@@ -384,10 +423,14 @@ int run(int argc, char **argv) {
                "  [--models VIDEO_DIR] [--first-frame PNG] [--last-frame PNG] [--ref IMAGE|VIDEO|AUDIO ...]\n"
                "  [--duration SEC] [--size WxH] [--seed N] [--steps N] [--lora none|turbo|flex|FILE] "
                "[--schedule base|flex|turbo]\n"
-               "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder nvenc|x264] [--profile] "
+               "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder "
+               "av1|hevc|h264|nvenc|x264] "
+               "[--cq N] [--profile] "
                "[-o FILE.mp4]\n"
                "Default: sulphur-3-ref2va, Flex 6 steps with step reuse, FP4 attention, 1344x768, "
                "5 s at 24 fps, output.mp4\n"
+               "FFmpeg output: AV1 NVENC CQ 24 by default, HEVC CQ 18, H.264 (h264 or nvenc) CQ 17, "
+               "or CPU x264 CRF 17.\n"
                "Prefers sulphur-3-ref2va-flex.h3 when installed. Use --lora flex for runtime Flex.\n"
                "Folded checkpoints reject additional LoRAs. Omit --lora when using them by path.\n"
                "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
@@ -404,6 +447,7 @@ int run(int argc, char **argv) {
     resolve(o, checkpoint);
     require(o.step_reuse != StepReuse::Enabled || o.reuse_steps(), "--step-reuse requires Flex with 6 steps");
     validate(checkpoint);
+    check_encoders(o);
     auto cp = paths(o);
     // Issue the first Qwen reads while CUDA and the media inputs initialize.
     auto encoder_reads = std::async(std::launch::async, [&] {
@@ -420,7 +464,8 @@ int run(int argc, char **argv) {
                                                          : "fp8";
     std::cerr << "model=" << o.checkpoint.filename() << " adapter=" << o.adapter.filename()
               << " schedule=" << o.schedule << " steps=" << o.steps << " seed=" << o.seed
-              << " attention=" << attention << " step_reuse=" << (o.reuse_steps() ? "on" : "off") << "\n";
+              << " attention=" << attention << " step_reuse=" << (o.reuse_steps() ? "on" : "off")
+              << " encoder=" << o.encoder << (o.cq.empty() ? " crf=17" : " cq=" + o.cq) << "\n";
     Inputs inputs(o);
     auto &in = inputs.in;
     auto g = av::geometry(in, o.pack, &inputs.keys);
