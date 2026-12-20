@@ -7,7 +7,8 @@ import subprocess
 import sys
 import time
 
-STAGES = ("text", "pack", "video_load", "denoise", "encoder_init", "decode", "mux")
+STAGES = ("text", "pack", "video_load", "denoise", "encoder_init", "decode", "mux",
+          "video_vae", "audio_vae")
 
 
 def run(args, prompt, seed, preset):
@@ -33,6 +34,9 @@ def run(args, prompt, seed, preset):
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", clip, "-f", "null", "-"], check=True)
     times = dict(re.findall(r"^(\w+)_ms=([0-9.]+)$", text, re.MULTILINE))
     times.setdefault("encoder_init", "0")  # Previous builds started FFmpeg inside mux_ms.
+    # These overlap within decode_ms. Older builds only timed the overall decode.
+    times.setdefault("video_vae", "")
+    times.setdefault("audio_vae", "")
     attn = sum(float(t) for t in re.findall(r"gpu_attn_ms=([0-9.]+)", text))
     return [clip.name, *(times[stage] for stage in STAGES), f"{attn:.2f}", f"{elapsed:.3f}"]
 

@@ -50,6 +50,11 @@ def test(args, folder):
         result = subprocess.run(command, stderr=subprocess.PIPE, text=True, env=dict(os.environ, PATH=""))
         sys.stderr.write(result.stderr)
         result.check_returncode()
+        timings = dict(line.split("=", 1) for line in result.stderr.splitlines()
+                       if line.startswith(("video_vae_ms=", "audio_vae_ms=")))
+        generated = "--silent" not in options and "--reuse-audio" not in options
+        if float(timings["video_vae_ms"]) <= 0 or (float(timings["audio_vae_ms"]) > 0) != generated:
+            raise ValueError(f"Unexpected VAE stages in {name}")
         hits = 2 if reuse else 0
         if any(result.stderr.count(key) != hits for key in ("gpu_cache_ms=", "gpu_reuse_ms=")):
             raise ValueError(f"Unexpected cache or reuse count in {name}")

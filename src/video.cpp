@@ -1,13 +1,15 @@
+#include "core/cuda_raii.h"
+#include "models/h3/audio_vae.h"
 #include "video_media.hpp"
 #include <array>
 #include <charconv>
 #include <future>
 #include <random>
-#include <span>
 
 namespace video {
 namespace {
 namespace av = tela::engine;
+namespace audio = tela::audio_vae;
 template <class T> T number(std::string_view text, const char *message = "expected integer") {
     T value{};
     auto [end, err] = std::from_chars(text.data(), text.data() + text.size(), value);
@@ -188,6 +190,22 @@ struct Inputs {
     }
 };
 
+// Match Tela's generated-audio scaling. A separate arena and nonblocking
+// stream let the audio decoder initialize and run during video decoding.
+vector<float> decode_audio(const audio::DecoderHostModel &model, const tela::model::Request &request,
+                           vector<float> latent) {
+    gpu(cudaSetDevice(0));
+    tela::Arena scratch;
+    scratch.resize(audio::decode_scratch_bytes(model, request.audio_t));
+    tela::gpu::Stream stream(true, true);
+    if (request.audio_scale != 0.f && request.audio_scale != 1.f) {
+        float inv = 1.f / request.audio_scale;
+        for (auto &v : latent)
+            v *= inv;
+    }
+    return audio::decode(model, latent.data(), request.audio_t, scratch.at(0), stream);
+}
+
 av::CodecPaths paths(const Options &o) {
     av::CodecPaths p;
     p.models = o.root;
@@ -289,16 +307,45 @@ int run(int argc, char **argv) {
     // Keep decoder reads off the DiT loading path. The guard drains pending
     // CPU work on error, and decode consumes the prefetched weights on success.
     av::Codecs::PrefetchGuard decoders;
+    const bool parallel = o.pack.audio_mode == av::AudioMode::generate && request.audio_t > 0;
+    std::future<std::unique_ptr<audio::DecoderHostModel>> audio_weights;
     auto result = sample(o, checkpoint, request, [&] {
-        constexpr std::array stages{av::Stage::video_dec, av::Stage::audio_dec};
-        decoders = codecs.prefetch(std::span(stages).first(o.silent || o.reuse_audio ? 1 : 2));
+        constexpr std::array stages{av::Stage::video_dec};
+        decoders = codecs.prefetch(stages);
+        if (parallel)
+            audio_weights = std::async(std::launch::async, [&] {
+                return audio::DecoderHostModel::load(cp.audio_vae, audio::Math::tf32, 2);
+            });
     });
     stage.log("sample");
     export_video(
         o,
         [&] {
-            auto out = codecs.decode(result, request, in, g, arena, nullptr, o.pack.audio_mode);
+            double audio_ms = 0;
+            std::future<vector<float>> sound;
+            if (parallel) {
+                sound = std::async(std::launch::async, [&] {
+                    Timer timer;
+                    auto pcm = decode_audio(*audio_weights.get(), request, result.audio);
+                    audio_ms = timer.ms();
+                    return pcm;
+                });
+            }
+            Timer timer;
+            auto out = codecs.decode(result, request, in, g, arena, nullptr,
+                                     parallel ? av::AudioMode::none : o.pack.audio_mode);
+            const auto video_ms = timer.ms();
             codecs.finish_decode();
+            if (parallel) {
+                out.audio = sound.get();
+                out.audio_rate = audio::k_sample_rate;
+                auto count =
+                    size_t(std::nearbyint(out.frame_count / 24.0 * audio::k_sample_rate)) * audio::k_streams;
+                if (out.audio.size() > count)
+                    out.audio.resize(count);
+            }
+            if (o.profile)
+                std::cerr << "video_vae_ms=" << video_ms << "\naudio_vae_ms=" << audio_ms << "\n";
             return out;
         },
         stage);

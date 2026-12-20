@@ -2,6 +2,27 @@
 
 ## Video inference
 
+### Video VAE
+
+The [fox shot](tests/prompts/video-fox.txt) used seed 2026, 120 output frames, generated stereo audio and the default AV1 encoder. The old CLI was `80fd005`. The final pair ran the optimized CLI first at each size. Each invocation started a fresh process. All times are seconds. The video and audio columns overlap inside decode. Video includes GPU conversion and NVENC submission. The last column includes all loading and inference.
+
+| Mode | Version | Video VAE | Audio VAE | Decode | Encoder init + decode + mux | CLI wall |
+|---|---|---:|---:|---:|---:|---:|
+| 1344×768 | Before | — | — | 6.386 | 6.644 | 47.82 |
+| 1344×768 | After | 5.815 | 0.436 | 5.889 | 6.091 | 46.60 |
+| 448×256 | Before | — | — | 1.231 | 1.447 | 9.77 |
+| 448×256 | After | 0.899 | 0.403 | 0.997 | 1.183 | 9.70 |
+
+The final MP4s matched their respective baselines byte for byte. The decode savings were 0.50 s and 0.23 s. Independent startup and loading costs also affect wall time. The generated-audio decoder runs concurrently with the video decoder, using a nonblocking CUDA stream and a separate scratch arena (368 MB for 207 audio ticks). Silent and fixed-soundtrack runs bypass that worker.
+
+#### Decoder experiments
+
+Nsight Systems measured 5.82 s from the first video tile to the last finalized chunk in the original 1344×768 trace. The 36 transformer layers ran for seven temporal chunks. The biggest costs were INT8 SwiGLU (1.93 s), other INT8 GEMMs (1.82 s), attention with QKV preparation (0.92 s), and quantization including the residual and RMSNorm kernels (0.75 s). Nsight Compute on isolated projections at 43,128 rows measured 83.9% tensor pipeline activity for SwiGLU, 87.2% for QKV, 85.4% for the output projection and 93.6% for FC2.
+
+Replaying the same latent without DiT, audio or encoding isolated the effect of batching. Three warm runs per configuration with interleaved order gave medians of 5.688 s with 24 tiles and 5.580 s with four. Decoder scratch fell from 3,825 to 2,772 MiB. The 124 RGB frames matched exactly. This change applies to 4×6 and 6×4 INT8 video tile grids. Preview already uses two tiles.
+
+The existing fused SwiGLU and quantization path took 5.66 s against a 5.65 s control and changed the RGB output. Reducing the tile height from 256 to 224 brought the isolated decode down to 4.91 s, but VMAF against the original decoder fell to 97.68 mean and 86.27 minimum. A 288-pixel tile height took 4.87 s with 90.26 mean VMAF. These relative scores measure deviation from the baseline, using uncompressed frames before NVENC. The production decoder keeps the original tile dimensions and overlap.
+
 ### MP4 export
 
 The CLI defaults to AV1 NVENC P5 at CQ 24. The previous pipe-based export took 0.675 s after decode on the 1344×768 fox clip (seed 2026). The new path converts and submits each chunk while decoding, so comparing only the final `mux_ms` would overstate the gain.

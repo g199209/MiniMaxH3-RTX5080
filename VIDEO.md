@@ -29,6 +29,8 @@ Video references use NVDEC when available and fall back to software decoding. Re
 
 The log reports `host_rgb_bytes=0` for NVENC. Compare the sum of `encoder_init_ms`, `decode_ms` and `mux_ms` across builds. Most encoding now occurs inside `decode_ms`, and `mux_ms` includes draining the encoder, AAC and MP4 finalization.
 
+With `--profile`, the CLI also reports `video_vae_ms` and `audio_vae_ms`. These are overlapping wall times inside `decode_ms`. Video timing includes submission to NVENC. Audio timing includes any remaining wait for the audio weights and the work on a separate CUDA stream. It is zero for `--silent` and `--reuse-audio`. See the [VAE measurements](BENCHMARK.md#video-vae).
+
 | Option | FFmpeg encoder | Preset | Default quality |
 |---|---|---|---|
 | `--encoder av1` (default) | `av1_nvenc` | P5 | CQ 24 |
