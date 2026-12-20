@@ -2,6 +2,29 @@
 
 ## Video inference
 
+### Video DiT linear projections
+
+The [fox shot](tests/prompts/video-fox.txt) used seed 2026, Sulphur-3 Ref2VA, 120 output frames, stereo audio and AV1 CQ 24. Each mode ran twice per build, alternating baseline (`1c84ae0`) and optimized (`d7d1751`) processes with `--profile`. The table reports means in seconds. Projections sum the CUDA event times for QKV, output, FC1, FC2 and the final gated residual. They include packing and rank-32 corrections.
+
+| Mode | Build | QKV | Output | FC1 | FC2 | Residual | Projections | DiT | CLI wall |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1344×768 Flex | Before | 4.356 | 1.878 | 4.541 | 3.692 | 0.345 | 14.812 | 33.869 | 46.99 |
+| 1344×768 Flex | After | 4.125 | 1.815 | 4.323 | 3.483 | 0.344 | 14.090 | 33.210 | 47.19 |
+| 448×256 Turbo | Before | 0.363 | 0.119 | 0.302 | 0.210 | 0.016 | 1.010 | 1.158 | 9.56 |
+| 448×256 Turbo | After | 0.346 | 0.116 | 0.289 | 0.204 | 0.017 | 0.972 | 1.118 | 10.16 |
+
+The two default runs saved 0.58 and 0.86 s in projections. Preview saved 42 and 35 ms. Startup and model loading varied more than the GPU savings. Default wall times were 46.05 and 47.93 s before, 47.78 and 46.60 s after. Both modes produced byte-identical MP4s across builds.
+
+For aligned video projections with at least 4,096 padded rows, the first lookup for a shape checks up to 16 cuBLASLt candidates for a zero-workspace 256×128 tile. The leading heuristic remains the fallback. The fused RMSNorm packer loads weights, smooth scales and modulation parameters in 128-bit vectors. One experiment used 4,096-row chunks and ran the rank-32 down projection immediately after packing. It took 13.86 s for projections but changed the output, so the default retains 16,384-row chunks.
+
+#### Kernel measurements
+
+Separate Nsight Systems traces of the default clip measured 2,928 NVFP4 GEMMs across 244 block evaluations. Each projection handled 39,932 rows in two full chunks and a tail. Total GEMM time fell from 10.049 to 9.683 s. The 1,464 RMSNorm packing calls fell from 0.820 to 0.627 s. The earlier trace predates the VAE update and uses the same DiT projection code as the baseline.
+
+Nsight Compute used the folded weights of block 17, synthetic activations and 16,384 rows. The warm GEMMs reached 88.9% (QKV), 90.7% (output), 87.7% (FC1) and 94.7% (FC2) tensor pipeline activity relative to peak sustained elapsed cycles. RMSNorm packing reached 79.4% of peak sustained DRAM throughput, up from 59.5%.
+
+The largest remaining packing kernel, SwiGLU with rank-32 correction and FP4 quantization, took 1.220 s in the full run and reached 83.0% DRAM throughput in isolation. The four rank-32 down projections combined took 0.807 s. The FC2 path writes BF16 SwiGLU output for the rank-32 branch and reads it back. Removing this round trip would avoid about 559 GB of logical traffic across the clip (39,932 × 244 × 14,336 × 4 bytes). Any fused implementation must also cover the cost of the rank-32 reduction.
+
 ### Video VAE
 
 The [fox shot](tests/prompts/video-fox.txt) used seed 2026, 120 output frames, generated stereo audio and the default AV1 encoder. The old CLI was `80fd005`. The final pair ran the optimized CLI first at each size. Each invocation started a fresh process. All times are seconds. The video and audio columns overlap inside decode. Video includes GPU conversion and NVENC submission. The last column includes all loading and inference.
@@ -53,7 +76,7 @@ With the same fox input and seed 2026, the default six-step Flex process took 47
 | Default | 18.79 | 14.71 | 3.14 | 2.55 | 6.24 | 47.74 |
 | `--no-step-reuse` | 23.08 | 17.97 | 3.41 | 2.57 | 6.32 | 55.73 |
 
-Times are seconds. Attention and other DiT sum to the denoising stage. The default spent 14.28 s in the four projection stages, including packing, low-rank corrections and related kernels. A separate synthetic NVFP4 GEMM test used 32 MiB workspace and seven cuBLASLt candidates per shape. It tested 16,384 and 7,168 rows for each projection. Weighting the measured medians by two full chunks and one tail across 244 block evaluations gave potential savings of 0.51 and 0.52 s in two runs. The CLI still uses the original heuristic.
+Times are seconds. Attention and other DiT sum to the denoising stage. The default spent 14.28 s in the four projection stages, including packing, low-rank corrections and related kernels. A separate synthetic NVFP4 GEMM test used 32 MiB workspace and seven cuBLASLt candidates per shape. It tested 16,384 and 7,168 rows for each projection. Weighting the measured medians by two full chunks and one tail across 244 block evaluations gave potential savings of 0.51 and 0.52 s in two runs. The [later projection measurements](#video-dit-linear-projections) cover the new tile preference.
 
 A separate prototype reused blocks 4–31 from step 3 on step 4 of a four-step Flex run. It took 38.20 s overall and 23.56 s in DiT. Against the earlier four-step dense clip, DINO reference was 0.8573 versus 0.8567 and flow was 2.38 versus 2.40 px/frame. The default six-step clip had stronger edges (Sobel RMS 8.53 versus 7.70) and lower motion (1.91 px/frame). This single-seed experiment is excluded from the CLI. `--steps 4` continues to run full evaluation.
 
