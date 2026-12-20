@@ -200,19 +200,26 @@ void test_norm_pack() {
     vector<B> data(n * d);
     for (int i = 0; i < n * d; i++)
         data[i] = float((i % 9) - 4) * .25f;
-    auto x = upload(data), unit = upload(vector<B>(d, B(1.f)));
+    // Distinct features expose lane permutations in the vectorized loads.
+    vector<B> weights(d), scales(d);
     vector<float> table(3 * 6 * d, 0);
-    for (int group = 0; group < 3; group++)
-        for (int j = 0; j < d; j++)
-            table[group * 6 * d + j] = group * .125f;
+    for (int j = 0; j < d; j++) {
+        weights[j] = 1.f + (j % 17) * .03125f;
+        scales[j] = .5f + (j % 13) * .125f;
+        for (int group = 0; group < 3; group++) {
+            table[group * 6 * d + j] = group * .125f + (j % 7) * .0625f;
+            table[group * 6 * d + d + j] = (j % 11 - group) * .03125f;
+        }
+    }
+    auto x = upload(data), w = upload(weights), smooth = upload(scales);
     auto a = upload(table), t = upload(vector<int>{1, 2, 0, 2, 1});
     Mod mod{a.at<float>(), t.at<int>()};
     Buffer raw(x.bytes), ref(x.bytes), packed(MiB), expected(MiB);
     gpu(cudaMemset(packed.ptr, 0, MiB));
     gpu(cudaMemset(expected.ptr, 0, MiB));
-    norm_pack(raw.at(), packed.ptr, packed.at<unsigned char>(65536), x.at(), unit.at(), unit.at(), mod, n);
-    norm(ref.at(), x.at(), unit.at(), n, d, 1e-5f, mod);
-    quant(expected.ptr, expected.at<unsigned char>(65536), ref.at(), unit.at(), n, d, nullptr);
+    norm_pack(raw.at(), packed.ptr, packed.at<unsigned char>(65536), x.at(), w.at(), smooth.at(), mod, n);
+    norm(ref.at(), x.at(), w.at(), n, d, 1e-5f, mod);
+    quant(expected.ptr, expected.at<unsigned char>(65536), ref.at(), smooth.at(), n, d, nullptr);
     require(download(raw.at<unsigned>(), n * d / 2) == download(ref.at<unsigned>(), n * d / 2),
             "RMS modulation");
     require(download(packed.at<unsigned>(), 32768) == download(expected.at<unsigned>(), 32768),

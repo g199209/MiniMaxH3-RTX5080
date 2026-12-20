@@ -205,12 +205,25 @@ __global__ void norm_pack_kernel(B *dst, uint64_t *codes, unsigned char *sf, con
     if (group >= 336)
         return;
     auto params = mod.ada + mod.tags[row] * 6 * d + offset;
+    // Each lane consumes one aligned group of 16 contiguous features.
+    alignas(16) B weights[16], scales[16];
+    alignas(16) float shift[16], gain[16];
+#pragma unroll
+    for (int j = 0; j < 2; j++) {
+        ((uint4 *)weights)[j] = ((const uint4 *)(w + offset))[j];
+        ((uint4 *)scales)[j] = ((const uint4 *)(smooth + offset))[j];
+    }
+#pragma unroll
+    for (int j = 0; j < 4; j++) {
+        ((float4 *)shift)[j] = ((const float4 *)params)[j];
+        ((float4 *)gain)[j] = ((const float4 *)(params + d))[j];
+    }
     float values[16], peak = 0;
 #pragma unroll
     for (int i = 0; i < 16; i++) {
-        float base = float(a[i]) * inv * float(w[offset + i]);
-        a[i] = fmaf(base, 1 + params[d + i], params[i]);
-        values[i] = __fdividef(float(a[i]), float(smooth[offset + i]));
+        float base = float(a[i]) * inv * float(weights[i]);
+        a[i] = fmaf(base, 1 + gain[i], shift[i]);
+        values[i] = __fdividef(float(a[i]), float(scales[i]));
         peak = fmaxf(peak, fabsf(values[i]));
     }
 #pragma unroll
