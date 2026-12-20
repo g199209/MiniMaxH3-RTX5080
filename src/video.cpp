@@ -1,16 +1,9 @@
 #include "video_media.hpp"
 #include <array>
 #include <charconv>
-#include <fcntl.h>
 #include <future>
-#include <nlohmann/json.hpp>
 #include <random>
 #include <span>
-#include <spawn.h>
-#include <sstream>
-#include <sys/mman.h>
-#include <sys/wait.h>
-#include <unistd.h>
 
 namespace video {
 namespace {
@@ -144,107 +137,6 @@ Options parse(int argc, char **argv) {
     return o;
 }
 
-// No shell, no raw video files on disk. FFmpeg inherits only the selected media descriptors.
-struct Fd {
-    int fd;
-    explicit Fd(int f) : fd(f) { require(f >= 0, "media descriptor creation failed"); }
-    Fd(const Fd &) = delete;
-    ~Fd() {
-        if (fd >= 0)
-            close(fd);
-    }
-    void reset() {
-        close(fd);
-        fd = -1;
-    }
-    void send(const void *ptr, size_t bytes) {
-        auto data = static_cast<const char *>(ptr);
-        while (bytes) {
-            auto n = write(fd, data, bytes);
-            if (n < 0 && errno == EINTR)
-                continue;
-            require(n > 0, "FFmpeg input write failed");
-            data += n;
-            bytes -= n;
-        }
-    }
-};
-class Process {
-    pid_t pid = -1;
-
-  public:
-    Process(vector<string> args, int input, int output, int audio = -1) {
-        vector<char *> pointers;
-        for (auto &a : args)
-            pointers.push_back(a.data());
-        pointers.push_back(nullptr);
-        posix_spawn_file_actions_t actions;
-        require(!posix_spawn_file_actions_init(&actions), "spawn setup failed");
-        int err = 0;
-        if (input >= 0)
-            err = posix_spawn_file_actions_adddup2(&actions, input, 0);
-        if (!err && output >= 0)
-            err = posix_spawn_file_actions_adddup2(&actions, output, 1);
-        if (!err && audio >= 0)
-            err = posix_spawn_file_actions_adddup2(&actions, audio, 3);
-        if (!err)
-            err = posix_spawnp(&pid, pointers[0], &actions, nullptr, pointers.data(), environ);
-        posix_spawn_file_actions_destroy(&actions);
-        require(!err, "cannot run " + args[0] + ": " + strerror(err));
-    }
-    Process(const Process &) = delete;
-    int wait() {
-        int status = 0;
-        pid_t rc;
-        do {
-            rc = waitpid(pid, &status, 0);
-        } while (rc < 0 && errno == EINTR);
-        pid = -1;
-        return rc > 0 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
-    }
-    ~Process() {
-        if (pid > 0)
-            wait();
-    }
-};
-
-template <typename T> vector<T> capture(vector<string> args, size_t limit) {
-    int pair[2];
-    require(pipe2(pair, O_CLOEXEC) == 0, "pipe failed");
-    Fd reader(pair[0]), writer(pair[1]);
-    Process proc(std::move(args), -1, writer.fd);
-    writer.reset();
-    vector<T> result;
-    size_t bytes = 0;
-    try {
-        for (;;) {
-            if (bytes == result.size() * sizeof(T))
-                result.resize(result.size() + 1048576 / sizeof(T));
-            auto n = read(reader.fd, reinterpret_cast<char *>(result.data()) + bytes,
-                          result.size() * sizeof(T) - bytes);
-            if (n < 0 && errno == EINTR)
-                continue;
-            require(n >= 0, "media read failed");
-            if (!n)
-                break;
-            bytes += n;
-            require(bytes <= limit, "reference exceeds media limit");
-        }
-    } catch (...) {
-        reader.reset();
-        throw;
-    }
-    require(proc.wait() == 0 && bytes && bytes % sizeof(T) == 0,
-            "media command failed or returned invalid data");
-    result.resize(bytes / sizeof(T));
-    return result;
-}
-
-vector<float> soundtrack(const fs::path &path) {
-    return capture<float>({"ffmpeg", "-v", "error", "-nostdin", "-i", fs::absolute(path).string(), "-vn", "-ac",
-                           "2", "-ar", "32000", "-f", "f32le", "pipe:1"},
-                          15 * 32000 * 2 * sizeof(float));
-}
 struct Inputs {
     tela_inputs in{};
     av::KeyframeInputs keys;
@@ -271,35 +163,12 @@ struct Inputs {
         for (auto &p : o.pictures)
             sheets.push_back(image(p));
         for (auto &p : o.guides) {
-            string file = fs::absolute(p).string();
-            auto data = capture<char>({"ffprobe", "-v", "error", "-show_entries",
-                                       "stream=codec_type,width,height", "-of", "json", file},
-                                      1 << 20);
-            auto streams = nlohmann::json::parse(data).at("streams");
-            int w = 0, h = 0;
-            bool sound = false;
-            for (auto &s : streams) {
-                if (s.at("codec_type") == "video" && !w) {
-                    w = s.at("width");
-                    h = s.at("height");
-                }
-                if (s.at("codec_type") == "audio")
-                    sound = true;
-            }
-            require(w > 0 && h > 0, "video reference has no frames");
-            double scale = std::min(1., 1024. / std::max(w, h));
-            w = std::max(1, int(w * scale));
-            h = std::max(1, int(h * scale));
-            size_t stride = size_t(w) * h * 3;
-            auto &bytes = rgb.emplace_back(
-                capture<uint8_t>({"ffmpeg", "-v", "error", "-nostdin", "-i", file, "-map", "0:v:0", "-vf",
-                                  "fps=24,scale=" + to_string(w) + ":" + to_string(h), "-pix_fmt", "rgb24",
-                                  "-f", "rawvideo", "pipe:1"},
-                                 360 * stride));
-            require(bytes.size() % stride == 0, "bad video stride");
-            auto &guide = guides.emplace_back(tela_video{bytes.data(), int(bytes.size() / stride), w, h, 24});
-            if (sound && !o.silent && !o.reuse_audio) {
-                auto &wave = pcm.emplace_back(soundtrack(p));
+            auto clip = read_guide(p);
+            auto &bytes = rgb.emplace_back(std::move(clip.rgb));
+            auto &guide =
+                guides.emplace_back(tela_video{bytes.data(), clip.count, clip.width, clip.height, 24});
+            if (clip.sound && !o.silent && !o.reuse_audio) {
+                auto &wave = pcm.emplace_back(read_soundtrack(p));
                 guide.audio = wave.data();
                 guide.audio_samples = wave.size() / 2;
                 guide.audio_rate = 32000;
@@ -307,7 +176,7 @@ struct Inputs {
             }
         }
         for (auto &p : o.audio) {
-            auto &wave = pcm.emplace_back(soundtrack(p));
+            auto &wave = pcm.emplace_back(read_soundtrack(p));
             refs.push_back({wave.data(), int(wave.size() / 2), 32000, 2});
         }
         in.sheets = sheets.data();
@@ -358,7 +227,6 @@ int run(int argc, char **argv) {
                "Reuse can change generated video and audio. Preview preserves duration and audio settings.\n";
         return 0;
     }
-    signal(SIGPIPE, SIG_IGN);
     Timer total, stage;
     auto o = parse(argc, argv);
     select_checkpoint(o);

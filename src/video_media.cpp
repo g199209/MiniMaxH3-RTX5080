@@ -7,8 +7,10 @@ extern "C" {
 #include <libavfilter/buffersink.h>
 #include <libavfilter/buffersrc.h>
 #include <libavformat/avformat.h>
+#include <libavutil/display.h>
 #include <libavutil/hwcontext_cuda.h>
 #include <libavutil/opt.h>
+#include <libavutil/pixdesc.h>
 #include <libswscale/swscale.h>
 }
 #include <unistd.h>
@@ -225,6 +227,187 @@ struct Filters {
     }
 };
 
+// Use the FFmpeg CUDA hardware decoder when available. The reference
+// conditioning API consumes host RGB, unlike the generated frame sink.
+struct Input {
+    std::unique_ptr<AVFormatContext, Release<avformat_close_input>> file;
+    AVStream *stream = nullptr;
+    Codec decoder;
+    explicit Input(const fs::path &path, AVMediaType type, bool hardware = false) {
+        AVFormatContext *fmt = nullptr;
+        AVDictionary *options = nullptr;
+        check(av_dict_set(&options, "protocol_whitelist", "file", 0), "select local input");
+        int status = avformat_open_input(&fmt, fs::absolute(path).c_str(), nullptr, &options);
+        av_dict_free(&options);
+        check(status, "open media reference");
+        file.reset(fmt);
+        check(avformat_find_stream_info(fmt, nullptr), "inspect reference");
+        const AVCodec *codec = nullptr;
+        int id = av_find_best_stream(fmt, type, -1, -1, &codec, 0);
+        check(id, "find reference stream");
+        stream = fmt->streams[id];
+        if (hardware) {
+            // The default AV1 decoder can be the software-only libdav1d.
+            if (codec->id == AV_CODEC_ID_AV1)
+                if (auto *av1 = avcodec_find_decoder_by_name("av1"))
+                    codec = av1;
+            hardware = false;
+            for (int i = 0; auto *cfg = avcodec_get_hw_config(codec, i); ++i)
+                if (cfg->pix_fmt == AV_PIX_FMT_CUDA &&
+                    (cfg->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) {
+                    hardware = true;
+                    break;
+                }
+        }
+        decoder.reset(allocated(avcodec_alloc_context3(codec)));
+        check(avcodec_parameters_to_context(decoder.get(), stream->codecpar), "read stream parameters");
+        decoder->pkt_timebase = stream->time_base;
+        if (hardware) {
+            decoder->hw_device_ctx = cuda_device().release();
+            decoder->get_format = [](AVCodecContext *, const AVPixelFormat *formats) {
+                for (auto *p = formats; *p != AV_PIX_FMT_NONE; ++p)
+                    if (*p == AV_PIX_FMT_CUDA)
+                        return *p;
+                for (auto *p = formats; *p != AV_PIX_FMT_NONE; ++p)
+                    if (!(av_pix_fmt_desc_get(*p)->flags & AV_PIX_FMT_FLAG_HWACCEL))
+                        return *p;
+                return AV_PIX_FMT_NONE;
+            };
+        }
+        check(avcodec_open2(decoder.get(), codec, nullptr), "open reference decoder");
+    }
+    template <class F> void decode(F consume) {
+        Packet packet(allocated(av_packet_alloc()));
+        auto decoded = frame();
+        auto send = [&](AVPacket *pkt) {
+            check(avcodec_send_packet(decoder.get(), pkt), "send decoder packet");
+            for (;;) {
+                int err = avcodec_receive_frame(decoder.get(), decoded.get());
+                if (err == AVERROR_EOF || err == AVERROR(EAGAIN))
+                    break;
+                check(err, "decode reference frame");
+                consume(decoded.get());
+                av_frame_unref(decoded.get());
+            }
+        };
+        for (;;) {
+            int err = av_read_frame(file.get(), packet.get());
+            if (err == AVERROR_EOF)
+                break;
+            check(err, "read reference packet");
+            if (packet->stream_index == stream->index)
+                send(packet.get());
+            av_packet_unref(packet.get());
+        }
+        send(nullptr);
+    }
+};
+
+vector<float> soundtrack(const fs::path &path) {
+    Input input(path, AVMEDIA_TYPE_AUDIO);
+    vector<float> pcm;
+    Filters filters;
+    auto emit = [&](AVFrame *f) {
+        auto *p = reinterpret_cast<const float *>(f->data[0]);
+        require(pcm.size() + 2ull * f->nb_samples <= 15 * 32000 * 2, "audio reference exceeds 15 seconds");
+        pcm.insert(pcm.end(), p, p + 2 * f->nb_samples);
+    };
+    int64_t pos = 0;
+    input.decode([&](AVFrame *f) {
+        if (f->ch_layout.order == AV_CHANNEL_ORDER_UNSPEC)
+            av_channel_layout_default(&f->ch_layout, f->ch_layout.nb_channels);
+        if (!filters.source) {
+            char layout[256];
+            check(av_channel_layout_describe(&f->ch_layout, layout, sizeof(layout)), "audio channel layout");
+            filters.append("abuffer", "time_base=1/" + to_string(f->sample_rate) +
+                                          ":sample_rate=" + to_string(f->sample_rate) +
+                                          ":sample_fmt=" + av_get_sample_fmt_name(AVSampleFormat(f->format)) +
+                                          ":channel_layout=" + layout);
+            filters.append("aformat", "sample_fmts=flt:sample_rates=32000:channel_layouts=stereo");
+            filters.start("abuffersink");
+        }
+        f->pts = pos;
+        pos += f->nb_samples;
+        filters.push(f, emit);
+    });
+    require(filters.source, "empty audio reference");
+    filters.push(nullptr, emit);
+    require(!pcm.empty(), "empty audio reference");
+    return pcm;
+}
+
+Guide decode_guide(const fs::path &path, bool hardware) {
+    Input input(path, AVMEDIA_TYPE_VIDEO, hardware);
+    Guide guide{};
+    for (unsigned i = 0; i < input.file->nb_streams; i++)
+        guide.sound |= input.file->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO;
+    Filters filters;
+    auto tb = input.stream->time_base;
+    AVRational rate = av_guess_frame_rate(input.file.get(), input.stream, nullptr);
+    int64_t next = 0, origin = AV_NOPTS_VALUE;
+    auto emit = [&](AVFrame *rgb) {
+        require(guide.count < 360, "video reference exceeds 15 seconds");
+        size_t row = 3 * size_t(guide.width);
+        for (int y = 0; y < guide.height; y++) {
+            auto *p = rgb->data[0] + ptrdiff_t(y) * rgb->linesize[0];
+            guide.rgb.insert(guide.rgb.end(), p, p + row);
+        }
+        ++guide.count;
+    };
+    input.decode([&](AVFrame *decoded) {
+        Frame host;
+        AVFrame *f = decoded;
+        if (decoded->format == AV_PIX_FMT_CUDA) {
+            host = frame();
+            check(av_hwframe_transfer_data(host.get(), decoded, 0), "download NVDEC reference");
+            check(av_frame_copy_props(host.get(), decoded), "copy NVDEC metadata");
+            f = host.get();
+        }
+        if (!filters.source) {
+            std::cerr << "reference_decoder=" << (host ? "nvdec" : "cpu") << "\n";
+            int w = f->width, h = f->height;
+            require(w > 0 && h > 0, "invalid reference dimensions");
+            filters.append("buffer", "video_size=" + to_string(w) + "x" + to_string(h) + ":pix_fmt=" +
+                                         to_string(f->format) + ":time_base=" + to_string(tb.num) + "/" +
+                                         to_string(tb.den) + ":pixel_aspect=1/1");
+            if (auto *m = av_frame_get_side_data(f, AV_FRAME_DATA_DISPLAYMATRIX);
+                m && m->size >= 9 * sizeof(int32_t)) {
+                double degrees = -av_display_rotation_get(reinterpret_cast<const int32_t *>(m->data));
+                if (std::isfinite(degrees)) {
+                    int rotation = (int(std::lround(degrees / 90)) + 4) % 4;
+                    if (rotation % 2) {
+                        filters.append("transpose", rotation == 1 ? "clock" : "cclock");
+                        std::swap(w, h);
+                    } else if (rotation == 2) {
+                        filters.append("hflip");
+                        filters.append("vflip");
+                    }
+                }
+            }
+            double scale = std::min(1., 1024. / std::max(w, h));
+            guide.width = std::max(1, int(w * scale));
+            guide.height = std::max(1, int(h * scale));
+            filters.append("fps", "24");
+            filters.append("scale", to_string(guide.width) + ":" + to_string(guide.height));
+            filters.append("format", "pix_fmts=rgb24");
+            filters.start("buffersink");
+        }
+        auto pts = decoded->best_effort_timestamp;
+        if (pts != AV_NOPTS_VALUE && origin == AV_NOPTS_VALUE)
+            origin = pts;
+        f->pts = pts == AV_NOPTS_VALUE ? next : pts - origin;
+        if (f->duration <= 0)
+            f->duration =
+                std::max<int64_t>(1, av_rescale_q(1, rate.num > 0 ? av_inv_q(rate) : AVRational{1, 24}, tb));
+        next = f->pts + f->duration;
+        filters.push(f, emit);
+    });
+    require(filters.source, "empty video reference");
+    filters.push(nullptr, emit);
+    require(guide.count > 0, "empty video reference");
+    return guide;
+}
+
 Encoder audio_track(const Options &o, const tela::engine::Decoded &out) {
     require(out.audio_rate == 32000 && !out.audio.empty() && out.audio.size() % 2 == 0,
             "invalid generated audio");
@@ -307,6 +490,16 @@ void mux(const fs::path &path, Encoder &video, Encoder *audio) {
     unlink(tmp.c_str());
 }
 } // namespace
+
+Guide read_guide(const fs::path &path) {
+    try {
+        return decode_guide(path, true);
+    } catch (const std::runtime_error &e) {
+        std::cerr << "retrying video reference with software decoding (" << e.what() << ")\n";
+        return decode_guide(path, false);
+    }
+}
+vector<float> read_soundtrack(const fs::path &path) { return soundtrack(path); }
 
 void check_encoders(const Options &o) {
     av_log_set_level(AV_LOG_ERROR);

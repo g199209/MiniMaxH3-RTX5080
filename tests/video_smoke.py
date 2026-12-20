@@ -19,6 +19,8 @@ def check(path, silent, size, codec):
     video = streams["video"]
     if video["codec_name"] != codec or video["pix_fmt"] != "yuv420p":
         raise ValueError(f"Unexpected video codec or pixel format in {path}")
+    if abs(float(video["duration"]) - 2) > .001 or abs(float(video["start_time"])) > .001:
+        raise ValueError(f"Unexpected video timing in {path}")
     if (video["width"], video["height"], video["r_frame_rate"], video["nb_frames"]) != (
             *size, "24/1", "48"):
         raise ValueError(f"Unexpected video stream in {path}")
@@ -27,7 +29,7 @@ def check(path, silent, size, codec):
     if not silent:
         audio = streams["audio"]
         if (audio["codec_name"] != "aac" or audio["channels"] != 2 or audio["sample_rate"] != "32000"
-                or abs(float(audio["duration"]) - 2) > .04):
+                or abs(float(audio["duration"]) - 2) > .04 or abs(float(audio["start_time"])) > .001):
             raise ValueError(f"Unexpected audio format in {path}")
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", path, "-f", "null", "-"], check=True)
 
@@ -38,13 +40,14 @@ def test(args, folder):
 
     def render(name, prompt, *options, size=(640, 384), schedule="flex", steps=6, reuse=True):
         output = folder / f"{name}.mp4"
-        command = [args.binary, "video", "--profile", "--seed", "2026",
+        command = [args.binary.resolve(), "video", "--profile", "--seed", "2026",
                    "--duration", "2", "--prompt", prompt, "-o", output, *options]
         if size:
             command[2:2] = ["--size", f"{size[0]}x{size[1]}"]
         if args.models:
             command += ["--models", args.models]
-        result = subprocess.run(command, stderr=subprocess.PIPE, text=True)
+        # The harness uses ffmpeg and ffprobe. The runtime must work without them.
+        result = subprocess.run(command, stderr=subprocess.PIPE, text=True, env=dict(os.environ, PATH=""))
         sys.stderr.write(result.stderr)
         result.check_returncode()
         hits = 2 if reuse else 0
@@ -58,6 +61,8 @@ def test(args, folder):
         mode = options[options.index("--encoder") + 1] if "--encoder" in options else "av1"
         codec = "h264" if mode in ("x264", "nvenc") else mode
         encoder = "libx264" if mode == "x264" else f"{codec}_nvenc"
+        if ("host_rgb_bytes=0" in result.stderr) != (mode != "x264"):
+            raise ValueError(f"Unexpected VAE frame transfer in {name}")
         cq = options[options.index("--cq") + 1] if "--cq" in options else {
             "av1": "24", "hevc": "18", "h264": "17"}[codec]
         quality = "crf=17" if mode == "x264" else f"cq={cq}"
