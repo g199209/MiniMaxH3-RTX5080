@@ -101,6 +101,7 @@ if(H3_VIDEO)
     pkg_check_modules(AV REQUIRED IMPORTED_TARGET
         libavcodec>=60 libavformat>=60 libavutil>=58 libavfilter>=9 libswscale>=7)
     add_library(h3media STATIC src/video_media.cpp src/video_color.cu)
+    include(cmake/VideoVsr.cmake)
     target_link_libraries(h3media PUBLIC h3core tela_h3_pipeline PRIVATE PkgConfig::AV)
     target_compile_definitions(h3media PUBLIC TELA_STATIC)
     target_compile_options(h3media PUBLIC

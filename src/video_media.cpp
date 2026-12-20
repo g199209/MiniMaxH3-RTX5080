@@ -1,6 +1,7 @@
 #include "video_media.hpp"
 #include "frame_sink.hpp"
 #include "video_color.hpp"
+#include <nvVideoEffects.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavfilter/avfilter.h>
@@ -90,14 +91,55 @@ struct Encoder {
     }
 };
 
+void check_vfx(NvCV_Status status, const char *op) {
+    if (status != NVCV_SUCCESS)
+        throw std::runtime_error(string("VSR ") + op + ": " + NvCV_GetErrorStringFromCode(status) +
+                                 " (use --no-vsr for native output)");
+}
+
+// One effect per clip. Both images are tightly packed and reused in stream
+// order after the preceding NV12 conversion has consumed the output.
+struct Ultra {
+    Buffer input, output;
+    NvCVImage src, dst;
+    std::unique_ptr<NvVFX_Object, decltype(&NvVFX_DestroyEffect)> effect{nullptr, NvVFX_DestroyEffect};
+    cudaStream_t stream;
+    Ultra(int w, int h, int ow, int oh, cudaStream_t stream)
+        : input(w * h * 4), output(ow * oh * 4), stream(stream) {
+        check_vfx(NvCVImage_Init(&src, w, h, w * 4, input.ptr, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_CUDA),
+                  "input");
+        check_vfx(NvCVImage_Init(&dst, ow, oh, ow * 4, output.ptr, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_CUDA),
+                  "output");
+        NvVFX_Handle handle{};
+        check_vfx(NvVFX_CreateEffect("VideoSuperRes", &handle), "create");
+        effect.reset(handle);
+        check_vfx(NvVFX_SetU32(handle, "QualityLevel", 4), "select Ultra");
+        check_vfx(NvVFX_SetF32(handle, NVVFX_STRENGTH, 1.f), "strength");
+        check_vfx(NvVFX_SetU32(handle, "ImageEncodingMode", 0), "RGBA8");
+        check_vfx(NvVFX_SetCudaStream(handle, NVVFX_CUDA_STREAM, stream), "stream");
+        check_vfx(NvVFX_SetImage(handle, NVVFX_INPUT_IMAGE, &src), "bind input");
+        check_vfx(NvVFX_SetImage(handle, NVVFX_OUTPUT_IMAGE, &dst), "bind output");
+        check_vfx(NvVFX_Load(handle), "load");
+    }
+    void process(const uint8_t *rgb, int width, int height, AVFrame *f) {
+        crop_rgba(rgb, width, height, input.at<uint8_t>(), src.width, src.height, stream);
+        gpu(cudaGetLastError());
+        check_vfx(NvVFX_Run(effect.get(), 1), "run");
+        rgba_to_nv12(output.at<uint8_t>(), dst.width, dst.height, f->data[0], f->linesize[0], f->data[1],
+                     f->linesize[1], stream);
+    }
+};
+
 struct Video : h3media::FrameSink {
     Encoder encoder;
+    const Options &options;
+    std::unique_ptr<Ultra> vsr;
     int target, next = 0, received = 0;
     explicit Video(const Options &o)
-        : encoder(avcodec_find_encoder_by_name(o.encoder.c_str())), target(o.frames) {
+        : encoder(avcodec_find_encoder_by_name(o.encoder.c_str())), options(o), target(o.frames) {
         auto *c = encoder.c.get();
-        c->width = o.width;
-        c->height = o.height;
+        c->width = o.output_width();
+        c->height = o.output_height();
         c->time_base = {1, 24};
         c->framerate = {24, 1};
         c->sample_aspect_ratio = {1, 1};
@@ -135,8 +177,17 @@ struct Video : h3media::FrameSink {
                 cudaStream_t stream) override {
         auto *c = encoder.c.get();
         require(first == received && count > 0 && first + count <= total && total >= target &&
-                    c->width == width && c->height == height,
+                    options.width == width && options.height == height,
                 "unexpected VAE chunk");
+        if (options.use_vsr() && !vsr) {
+            Timer timer;
+            // Crop six pixels from each end of the short axis to reach 16:9.
+            vsr = std::make_unique<Ultra>(width > height ? width : width - 12,
+                                          width > height ? height - 12 : height, c->width, c->height, stream);
+            if (options.profile)
+                std::cerr << "vsr_init_ms=" << timer.ms() << "\n";
+        }
+        require(!vsr || vsr->stream == stream, "VAE stream changed during VSR");
         received += count;
         vector<Frame> batch;
         while (next < target && select(total) < received) {
@@ -144,8 +195,12 @@ struct Video : h3media::FrameSink {
             require(idx >= 0, "missing VAE frame");
             auto &f = batch.emplace_back(frame());
             check(av_hwframe_get_buffer(c->hw_frames_ctx, f.get(), 0), "allocate NVENC input");
-            rgb_to_nv12(rgb + size_t(idx) * width * height * 3, width, height, f->data[0], f->linesize[0],
-                        f->data[1], f->linesize[1], stream);
+            const auto *input = rgb + size_t(idx) * width * height * 3;
+            if (vsr)
+                vsr->process(input, width, height, f.get());
+            else
+                rgb_to_nv12(input, width, height, f->data[0], f->linesize[0], f->data[1], f->linesize[1],
+                            stream);
             gpu(cudaGetLastError());
             f->pts = next++;
             f->duration = 1;
@@ -180,7 +235,7 @@ struct Video : h3media::FrameSink {
         }
     }
     void finish(const tela::engine::Decoded &out) {
-        require(out.frame_count >= target && out.width == encoder.c->width && out.height == encoder.c->height,
+        require(out.frame_count >= target && out.width == options.width && out.height == options.height,
                 "unexpected VAE output geometry");
         if (!hardware())
             cpu(out);
