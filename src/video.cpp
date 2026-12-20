@@ -1,4 +1,4 @@
-#include "video.hpp"
+#include "video_media.hpp"
 #include <array>
 #include <charconv>
 #include <fcntl.h>
@@ -319,87 +319,6 @@ struct Inputs {
     }
 };
 
-void check_encoders(const Options &o) {
-    auto listing = capture<char>({"ffmpeg", "-hide_banner", "-encoders"}, 1 << 20);
-    std::istringstream lines(string(listing.begin(), listing.end()));
-    bool video = false, audio = o.silent;
-    for (string line; std::getline(lines, line);) {
-        std::istringstream fields(line);
-        string flags, name;
-        if (fields >> flags >> name) {
-            video |= name == o.encoder;
-            audio |= name == "aac";
-        }
-    }
-    require(video,
-            "ffmpeg on PATH lacks " + o.encoder + ". Install a compatible FFmpeg or choose another --encoder.");
-    require(audio, "ffmpeg on PATH lacks aac. Install a compatible FFmpeg or use --silent.");
-}
-
-void save(const Options &o, const av::Decoded &out) {
-    require(out.frame_count >= o.frames &&
-                out.frames.size() == size_t(out.frame_count) * out.width * out.height * 3,
-            "unexpected decoded frame count");
-    if (!o.output.parent_path().empty())
-        fs::create_directories(o.output.parent_path());
-    Fd audio(memfd_create("h3-wave", MFD_CLOEXEC));
-    vector<string> cmd = {"ffmpeg",
-                          "-v",
-                          "error",
-                          "-nostdin",
-                          "-n",
-                          "-f",
-                          "rawvideo",
-                          "-pix_fmt",
-                          "rgb24",
-                          "-s",
-                          to_string(out.width) + "x" + to_string(out.height),
-                          "-r",
-                          "24",
-                          "-i",
-                          "pipe:0"};
-    if (!o.silent) {
-        require(out.audio_rate == 32000 && !out.audio.empty(), "missing generated audio");
-        for (float s : out.audio)
-            require(std::isfinite(s), "non-finite audio");
-        audio.send(out.audio.data(), out.audio.size() * sizeof(float));
-        require(lseek(audio.fd, 0, SEEK_SET) == 0, "cannot rewind audio");
-        string filters;
-        if (!o.reuse_audio && out.frame_count != o.frames)
-            filters = "atempo=" + std::to_string(double(out.frame_count) / o.frames) + ",";
-        filters += "apad,atrim=end_sample=" + to_string(int64_t(o.frames) * 32000 / 24);
-        cmd.insert(cmd.end(), {"-f", "f32le", "-ar", "32000", "-ac", "2", "-i", "pipe:3", "-c:a", "aac", "-b:a",
-                               "192k", "-af", filters});
-    }
-    cmd.insert(cmd.end(), {"-c:v", o.encoder, "-pix_fmt", "yuv420p"});
-    if (o.encoder == "libx264") {
-        cmd.insert(cmd.end(), {"-preset", "fast", "-crf", "17"});
-    } else {
-        cmd.insert(cmd.end(), {"-preset", "p5", "-cq", o.cq});
-        if (o.encoder != "h264_nvenc")
-            cmd.insert(cmd.end(), {"-rc", "vbr", "-b:v", "0", "-maxrate", "100M", "-bufsize", "200M"});
-    }
-    cmd.insert(cmd.end(), {"-movflags", "+faststart", fs::absolute(o.output).string()});
-    int pair[2];
-    require(pipe2(pair, O_CLOEXEC) == 0, "pipe failed");
-    Fd reader(pair[0]), writer(pair[1]);
-    Process ff(std::move(cmd), reader.fd, -1, audio.fd);
-    reader.reset();
-    try {
-        // H3 decodes 5+17k frames. Preserve the two endpoints in the requested duration.
-        const size_t stride = size_t(out.width) * out.height * 3;
-        for (int i = 0; i < o.frames; ++i) {
-            int frame = std::lround(double(i) * (out.frame_count - 1) / (o.frames - 1));
-            writer.send(out.frames.data() + stride * frame, stride);
-        }
-    } catch (...) {
-        writer.reset();
-        throw;
-    }
-    writer.reset();
-    require(ff.wait() == 0, "FFmpeg MP4 encoding failed");
-}
-
 av::CodecPaths paths(const Options &o) {
     av::CodecPaths p;
     p.models = o.root;
@@ -507,10 +426,14 @@ int run(int argc, char **argv) {
         decoders = codecs.prefetch(std::span(stages).first(o.silent || o.reuse_audio ? 1 : 2));
     });
     stage.log("sample");
-    auto out = codecs.decode(result, request, in, g, arena, nullptr, o.pack.audio_mode);
-    codecs.finish_decode();
-    stage.log("decode");
-    save(o, out);
+    export_video(
+        o,
+        [&] {
+            auto out = codecs.decode(result, request, in, g, arena, nullptr, o.pack.audio_mode);
+            codecs.finish_decode();
+            return out;
+        },
+        stage);
     stage.log("mux");
     std::cout << o.output << " total_ms=" << total.ms() << "\n";
     return 0;
