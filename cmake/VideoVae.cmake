@@ -8,12 +8,20 @@ function(h3_video_vae target native)
     file(READ "${input}" source)
     set(emit "  st.ensure_out_u8();\n  const std::size_t byte_off")
     set(alloc "if (ch == 0) st.ensure_out_u8();")
-    foreach(anchor IN ITEMS "${emit}" "${alloc}")
+    set(plan "  const DecodePlan full = make_decode_plan(t, h_lat, w_lat, false, k_max_tile_batch, k_ff_tile_slice);")
+    foreach(anchor IN ITEMS "${emit}" "${alloc}" "${plan}")
         string(FIND "${source}" "${anchor}" pos)
         if(pos EQUAL -1)
-            message(FATAL_ERROR "Unsupported Tela video VAE. Check the pinned decoder frame export sites.")
+            message(FATAL_ERROR "Unsupported Tela video VAE. Check the pinned decoder plan and frame export sites.")
         endif()
     endforeach()
+    # A 4x6 tile grid runs faster in groups of four on SM120. Keep Tela's
+    # original overlap, temporal chunks and fallback plans for other shapes.
+    string(REPLACE "${plan}" [=[
+  DecodePlan full = make_decode_plan(t, h_lat, w_lat, false, k_max_tile_batch, k_ff_tile_slice);
+  if (precision == DecodePrecision::int8 && t > 1 &&
+      ((full.nx == 6 && full.ny == 4) || (full.nx == 4 && full.ny == 6)))
+    full = make_decode_plan(t, h_lat, w_lat, false, 4, k_ff_tile_slice);]=] source "${source}")
     string(REPLACE "${alloc}"
         "if (ch == 0 && (st.frames_f32 || !h3media::sink)) st.ensure_out_u8();" source "${source}")
     string(REPLACE "${emit}" [=[
