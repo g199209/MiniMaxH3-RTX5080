@@ -76,7 +76,12 @@ def test(args, folder):
                          f"schedule={schedule} steps={steps} ", f"step_reuse={'on' if reuse else 'off'}"):
             if expected not in result.stderr:
                 raise ValueError(f"Missing {expected} in {name}")
-        check(output, "--silent" in options, size or (448, 256), codec)
+        canvas = size or ((448, 256) if "--fast-preview" in options else (1344, 768))
+        uhd = {(1344, 768): (3840, 2160), (768, 1344): (2160, 3840)}
+        vsr = canvas in uhd and "--fast-preview" not in options and "--no-vsr" not in options and mode != "x264"
+        if ("vsr_init_ms=" in result.stderr) != vsr:
+            raise ValueError(f"Unexpected VSR selection in {name}")
+        check(output, "--silent" in options, uhd[canvas] if vsr else canvas, codec)
         return output
 
     motion = "A kingfisher on a branch looks around and sings. A stream bubbles nearby."
@@ -94,6 +99,8 @@ def test(args, folder):
     render("reuse", motion, "--ref", first, "--step-reuse", "--cq", "23.46", "--encoder", "av1")
     render("full", motion, "--ref", first, "--no-step-reuse", "--encoder", "nvenc", reuse=False)
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
+    render("uhd", motion, "--ref", first, size=None)
+    render("native", motion, "--ref", first, "--no-vsr", size=None)
     render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2,
            reuse=False)
     render("override", motion, "--steps", "4", "--attention", "auto", "--fast-preview", "--lora", "flex",

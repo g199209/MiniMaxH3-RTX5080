@@ -4,6 +4,21 @@
 #include <unistd.h>
 
 namespace {
+void geometry() {
+    video::Options o;
+    require(o.use_vsr() && o.output_width() == 3840 && o.output_height() == 2160, "default UHD");
+    std::swap(o.width, o.height);
+    require(o.use_vsr() && o.output_width() == 2160 && o.output_height() == 3840, "portrait UHD");
+    o.no_vsr = true;
+    require(!o.use_vsr() && o.output_width() == 768 && o.output_height() == 1344, "native output");
+    o.no_vsr = false;
+    o.fast_preview = true;
+    require(!o.use_vsr(), "unexpected VSR in preview");
+    o.fast_preview = false;
+    o.encoder = "libx264";
+    require(!o.use_vsr(), "unexpected VSR with x264");
+}
+
 void colors() {
     // Two rows of 2x2 patches, with deliberately unequal Y/UV strides.
     const vector<uint8_t> line{0,   0, 0, 0,   0, 0, 255, 255, 255, 255, 255, 255,
@@ -21,6 +36,28 @@ void colors() {
     for (int i = 0; i < 8; i++)
         require(luma[i] == expected_y[i] && luma[16 + i] == expected_y[i] && chroma[i] == expected_uv[i],
                 "wrong NV12 range, pitch or UV order");
+
+    for (int w : {8, 20}) {
+        int h = w == 8 ? 14 : 2;
+        vector<uint8_t> source(w * h * 3, 17);
+        for (int i = 0; i < 2; ++i)
+            std::copy(line.begin(), line.end(), source.begin() + 3 * ((i + (h - 2) / 2) * w + (w - 8) / 2));
+        auto padded = upload(source);
+        Buffer rgba(8 * 2 * 4);
+        video::crop_rgba(padded.at<uint8_t>(), w, h, rgba.at<uint8_t>(), 8, 2, nullptr);
+        auto packed = download(rgba.at<uint8_t>(), rgba.bytes);
+        for (int i = 0; i < 16; ++i)
+            require(packed[i * 4 + 3] == 255 &&
+                        std::equal(pixels.begin() + i * 3, pixels.begin() + i * 3 + 3, packed.begin() + i * 4),
+                    "VSR crop or channel order");
+        gpu(cudaMemset(y.ptr, 0, y.bytes));
+        gpu(cudaMemset(uv.ptr, 0, uv.bytes));
+        video::rgba_to_nv12(rgba.at<uint8_t>(), 8, 2, y.at<uint8_t>(), 16, uv.at<uint8_t>(), 24, nullptr);
+        auto vy = download(y.at<uint8_t>(), 32), vu = download(uv.at<uint8_t>(), 24);
+        for (int i = 0; i < 8; ++i)
+            require(vy[i] == expected_y[i] && vy[16 + i] == expected_y[i] && vu[i] == expected_uv[i],
+                    "VSR NV12 mismatch");
+    }
 }
 
 void round_trip(const fs::path &path) {
@@ -73,6 +110,7 @@ void round_trip(const fs::path &path) {
 int main() {
     fs::path out = fs::temp_directory_path() / ("h3-test-" + to_string(getpid()) + ".mp4");
     try {
+        geometry();
         colors();
         round_trip(out);
         fs::remove(out);

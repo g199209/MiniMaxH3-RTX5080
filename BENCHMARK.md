@@ -2,6 +2,23 @@
 
 ## Video inference
 
+### Default 4K export with NVIDIA VSR Ultra
+
+The [fox shot](tests/prompts/video-fox.txt) used seed 2026 and the default Sulphur-3 Ref2VA configuration on an RTX 5080. Each CLI invocation generated 120 frames and stereo audio at 24 FPS for five seconds. Timings are in seconds. The VSR setup column is included in decode and export, which sums encoder initialization, decode and mux. The CLI column also includes startup, inference and teardown. Device-wide memory usage was sampled every 200 ms with `nvidia-smi`.
+
+| Run | Output | VSR setup | Decode and export | CLI | Peak GPU memory (MiB) |
+|---|---|---:|---:|---:|---:|
+| Default | 3840×2160 | 0.392 | 7.538 | 52.88 | 15,477 |
+| `--no-vsr` | 1344×768 | — | 6.192 | 47.88 | 15,481 |
+| `--fast-preview` | 448×256 | — | 1.251 | 9.90 | 15,128 |
+| Default repeat | 3840×2160 | 0.398 | 7.146 | 47.14 | 15,163 |
+
+The 4K path added 0.95–1.35 s to decode and export, including the larger NVENC surfaces and bitstream. Text encoding and DiT loading together varied from 5.61 to 8.79 s in the two default runs. Both 4K files were byte-identical. Their AAC packets matched native output. The native and preview clips matched the corresponding pre-VSR files byte for byte. These runs used a populated driver cache.
+
+A separate Nsight Systems run used a silent one-second portrait clip. Of 39 VAE frames, the CLI selected 24. Each selected frame had one center crop and RGBA packing kernel and one NV12 conversion. The SDK transferred packed RGBA to and from CUDA arrays. No device-to-host transfers occurred from the first crop through the end of export. The encoded file contained 24 frames at 2160×3840.
+
+The earlier video measurements below use native export. Use `--no-vsr` to reproduce that output geometry.
+
 ### Video DiT linear projections
 
 The [fox shot](tests/prompts/video-fox.txt) used seed 2026, Sulphur-3 Ref2VA, 120 output frames, stereo audio and AV1 CQ 24. Each mode ran twice per build, alternating baseline (`1c84ae0`) and optimized (`d7d1751`) processes with `--profile`. The table reports means in seconds. Projections sum the CUDA event times for QKV, output, FC1, FC2 and the final gated residual. They include packing and rank-32 corrections.

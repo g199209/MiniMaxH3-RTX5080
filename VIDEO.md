@@ -1,13 +1,13 @@
 # Local H3 video
 
-Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 1344×768, 24 FPS AV1 MP4 with 32 kHz stereo AAC. Use a fresh output name for each invocation.
+Build the [main CLI](README.md#build). Run one process per clip. The default output is a 5-second, 3840×2160, 24 FPS AV1 MP4 with 32 kHz stereo AAC. Use a fresh output name for each invocation.
 
 All three modes use **Sulphur-3 Ref2VA** for text, first/last frames and references.
 
-| Preset | Size | LoRA | Steps | Attention | Output |
+| Preset | Canvas → MP4 | LoRA | Steps | Attention | Output |
 |---|---|---|---:|---|---|
-| Default (step reuse) | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
-| `--no-step-reuse` | 1344×768 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
+| Default (step reuse) | 1344×768 → 3840×2160 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
+| `--no-step-reuse` | 1344×768 → 3840×2160 | Pika Flex Ref2VA | 6 | FP4 | `output.mp4` |
 | `--fast-preview` | 448×256 | Ref2VA Turbo | 2 | FP4 | `preview.mp4` |
 
 Use a preview to check the subject, action and camera motion. It preserves the duration, frame rate and audio mode. Composition and sound can change when rendering at full size with the same seed. Explicit options take precedence in either order. For example, use `--fast-preview --size 256x448` for portrait or `--fast-preview --steps 4` for the Turbo adapter's original step count. A different `--lora` or `--schedule` selects its own step count unless you pass `--steps`.
@@ -19,17 +19,29 @@ build/h3 video --fast-preview --ref fox.png --seed 2026 --prompt "The fox in <Pi
 build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns toward the camera."
 ```
 
+### Output resolution
+
+`--size` sets the generation canvas. By default the CLI generates at 1344×768, crops six rows from both the top and bottom, and applies NVIDIA VSR Ultra to produce 3840×2160. With `--size 768x1344`, it crops six columns from each side and exports 2160×3840. Both paths preserve the aspect ratio of the cropped image. The DiT token count and VAE dimensions stay at the generation size.
+
+Use `--no-vsr` to export the full canvas without cropping or scaling. Other canvas sizes, `--fast-preview` and CPU `--encoder x264` always keep the original dimensions. All NVENC codecs use the same resolution rules. The CLI logs `output_size` and `vsr` before inference.
+
+```sh
+build/h3 video --prompt "A kingfisher dives into a stream." -o uhd.mp4
+build/h3 video --no-vsr --prompt "A kingfisher dives into a stream." -o native.mp4
+build/h3 video --size 768x1344 --prompt "A kingfisher dives into a stream." -o portrait.mp4
+```
+
 ### Video encoding
 
 Media I/O runs in process. The build requires `libavcodec` and `libavformat` 60+, `libavutil` 58+, `libavfilter` 9+ and `libswscale` 7+. Keep their shared libraries available at runtime. The CLI checks encoder registration before inference. The driver must support the chosen NVENC codec.
 
-For NVENC, the VAE emits finalized RGB chunks on its CUDA stream. A CUDA kernel selects the requested frames and writes limited-range BT.601 NV12 into device-backed FFmpeg frames. The NVENC backend of `libavcodec` shares the inference CUDA context. Only compressed video packets reach the CPU for MP4 muxing. Stereo AAC encoding runs on the CPU at 192 kbps unless `--silent` is set. The CPU x264 option uses host RGB and software conversion.
+For NVENC, the VAE emits finalized RGB chunks on its CUDA stream. The CLI selects the final frames before scaling. VSR uses a pair of reusable CUDA RGBA8 buffers, one effect per clip and the VAE stream. A CUDA kernel writes limited-range BT.601 NV12 into device-backed FFmpeg frames. The NVENC backend of `libavcodec` shares the inference CUDA context. Only compressed video packets reach the CPU for MP4 muxing. Stereo AAC encoding runs on the CPU at 192 kbps unless `--silent` is set. The CPU x264 option uses host RGB and software conversion.
 
 Video references use NVDEC when available and fall back to software decoding. Reference conditioning still uses host RGB for Qwen and VAE input. Neither reference decoding nor export launches a subprocess.
 
 The log reports `host_rgb_bytes=0` for NVENC. Compare the sum of `encoder_init_ms`, `decode_ms` and `mux_ms` across builds. Most encoding now occurs inside `decode_ms`, and `mux_ms` includes draining the encoder, AAC and MP4 finalization.
 
-With `--profile`, the CLI also reports `video_vae_ms` and `audio_vae_ms`. These are overlapping wall times inside `decode_ms`. Video timing includes submission to NVENC. Audio timing includes any remaining wait for the audio weights and the work on a separate CUDA stream. It is zero for `--silent` and `--reuse-audio`. See the [VAE measurements](BENCHMARK.md#video-vae).
+With `--profile`, the CLI also reports `video_vae_ms` and `audio_vae_ms`. These are overlapping wall times inside `decode_ms`. Video timing includes VSR and submission to NVENC. When VSR is active, `vsr_init_ms` measures the initial setup inside `video_vae_ms`. Audio timing includes any remaining wait for the audio weights and the work on a separate CUDA stream. It is zero for `--silent` and `--reuse-audio`. See the [VAE measurements](BENCHMARK.md#video-vae).
 
 | Option | FFmpeg encoder | Preset | Default quality |
 |---|---|---|---|
@@ -174,7 +186,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It runs the CLI with an empty PATH, then uses external `ffmpeg` and `ffprobe` to verify the files. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, host RGB usage, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It runs the CLI with an empty PATH, then uses external `ffmpeg` and `ffprobe` to verify the files. It generates eleven short clips covering text, keyframes, mixed references, step reuse, full evaluation, UHD, native output, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, host RGB usage, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
 
 ## Comparing performance and quality
 
