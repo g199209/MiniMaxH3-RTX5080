@@ -4,7 +4,7 @@ A one-shot Linux CLI for local MiniMax H3 image and video generation on the 16 G
 
 - `h3 generate` produces RGB PNG images from text and optional image references.
 - [`h3 video`](VIDEO.md) produces an MP4 with AV1 NVENC (CQ 24) and synchronized stereo AAC by default. It accepts text, opening and closing frames and image, video and audio references.
-  Sulphur-3 Ref2VA runs Pika Flex with step reuse at 1344×768. NVIDIA VSR Ultra exports 3840×2160 by default. Use `--no-vsr` to keep the original 1344×768 frames. Use `--no-step-reuse` for full evaluation or `--fast-preview` for a 448×256 Turbo draft with the same duration and audio settings.
+  Sulphur-3 Ref2VA runs Pika Flex with step reuse at 1344×768. NVIDIA VSR Ultra exports 3840×2160 by default. Add [`--dlss`](VIDEO.md#optional-dlss-neural-rendering) for Small31 FP8 neural rendering after VSR. Use `--no-vsr` to keep the original 1344×768 frames. Use `--no-step-reuse` for full evaluation or `--fast-preview` for a 448×256 Turbo draft with the same duration and audio settings.
 - [`h3 convert`](VIDEO.md#offline-conversion) converts supported video weights and can fold acceleration LoRAs before quantization.
 
 ## Build

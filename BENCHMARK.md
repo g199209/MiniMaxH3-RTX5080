@@ -2,6 +2,17 @@
 
 ## Video inference
 
+### Optional Small31 neural rendering
+
+A three-second portrait clip used seed 2026, the default 1344×768 canvas, 3840×2160 VSR Ultra output, 72 frames and AV1 CQ 24 on the RTX 5080. The first process used `--dlss`, the second omitted it. Decoder and export timings include encoder setup, VAE decode, VSR, any neural rendering, NVENC, audio and mux.
+
+| Mode | Decode and export (s) | CLI wall (s) |
+|---|---:|---:|
+| VSR Ultra | 4.56 | 27.62 |
+| VSR Ultra + Small31 FP8 | 6.50 | 28.41 |
+
+The extra decode and export time was 1.95 s in this pair. Loading varied across processes. The two files had identical AAC packets. The default and fast preview outputs each matched their pre-change MP4 byte for byte. A separate one-second portrait-orientation trace recorded 24 Small31 preprocess and postprocess calls for 24 exported frames. Nsight Systems reported no device-to-host transfers between the first neural input preparation and the last NV12 conversion.
+
 ### Default 4K export with NVIDIA VSR Ultra
 
 The [fox shot](tests/prompts/video-fox.txt) used seed 2026 and the default Sulphur-3 Ref2VA configuration on an RTX 5080. Each CLI invocation generated 120 frames and stereo audio at 24 FPS for five seconds. Timings are in seconds. The VSR setup column is included in decode and export, which sums encoder initialization, decode and mux. The CLI column also includes startup, inference and teardown. Device-wide memory usage was sampled every 200 ms with `nvidia-smi`.

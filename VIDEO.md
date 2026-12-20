@@ -31,6 +31,40 @@ build/h3 video --no-vsr --prompt "A kingfisher dives into a stream." -o native.m
 build/h3 video --size 768x1344 --prompt "A kingfisher dives into a stream." -o portrait.mp4
 ```
 
+### Optional DLSS neural rendering
+
+```sh
+build/h3 video --dlss --prompt "A ceramic artist turns to the camera in soft window light." -o artist.mp4
+```
+
+`--dlss` enables Small31 FP8 at full strength on the 4K VSR output. The default remains VSR Ultra alone. This feature uses the community [DLSS-NR CUDA implementation](https://github.com/DylanWaken/DLSS5-Pytorch/tree/09befd1ef418c8d23be8db8d33cb8fa1c2b009db) in the same Linux process. It accepts the 1344×768 and 768×1344 canvases with any supported NVENC encoder. The CLI rejects `--fast-preview`, `--no-vsr`, CPU x264 and other canvas sizes when combined with `--dlss`.
+
+NVIDIA Optical Flow estimates backward motion on the cropped VAE frames. The module scales these vectors to the 4K grid and uses them to reproject the previous neural output. The first frame uses zero motion and disables history blending. History continues across VAE chunks until the clip ends. The result goes directly to the existing CUDA NV12 conversion and NVENC. `--profile` reports `dlss_init_ms` inside the video decode interval.
+
+#### One-time setup
+
+The standard build skips the optional dependencies. For `--dlss`, use the NVIDIA Optical Flow driver library, the pinned SM120 extension and a matching LibTorch installation. Tested with PyTorch and LibTorch 2.9.1+cu128. Build the extension with CUDA 12.8 and keep the H3 build on CUDA 13.3. The native module needs the LibTorch libraries on the dynamic loader path. Python is only used to build the extension and prepare the checkpoint.
+
+Run from the project root after configuring the [standard build](README.md#build). Set `LIBTORCH` to the LibTorch installation root. The extension checkout uses Git LFS for the checkpoint. If you already have the Small31 file, supply it to the packing command and skip the LFS pull.
+
+```sh
+export NR_SRC="$PWD/build/dlssnr-src"
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/DylanWaken/DLSS5-Pytorch.git "$NR_SRC"
+(
+    cd "$NR_SRC"
+    GIT_LFS_SKIP_SMUDGE=1 git checkout 09befd1ef418c8d23be8db8d33cb8fa1c2b009db
+    git lfs pull --include='ckpts/dlss5_nr_small31.pt'
+    export CUDA_HOME=/usr/local/cuda-12.8
+    export PATH="$CUDA_HOME/bin:$PATH"
+    TORCH_CUDA_ARCH_LIST=12.0 MAX_JOBS=4 python3 setup.py build_ext --inplace
+)
+cmake -S . -B build -DH3_DLSS_SOURCE_DIR="$NR_SRC" -DCMAKE_PREFIX_PATH="$LIBTORCH"
+cmake --build build --target h3 -j 4
+PYTHONPATH="$NR_SRC" python3 tools/pack_dlss.py "$NR_SRC/ckpts/dlss5_nr_small31.pt"
+```
+
+Keep `build/dlss/` beside the executable. The packed weights live at `dlss/small31.fp8` under the video model root. For a custom `--models VIDEO_DIR`, pass `-o VIDEO_DIR/dlss/small31.fp8` to the packer. The packer checks the FP8 record order and digest and requires a new output file. The CLI loads the optional module only when `--dlss` is present. For an offline build, `FETCHCONTENT_SOURCE_DIR_OPTICAL_FLOW` can point at the unpacked [Optical Flow headers](https://github.com/NVIDIA/NVIDIAOpticalFlowSDK/tree/edb50da3cf849840d680249aa6dbef248ebce2ca).
+
 ### Video encoding
 
 Media I/O runs in process. The build requires `libavcodec` and `libavformat` 60+, `libavutil` 58+, `libavfilter` 9+ and `libswscale` 7+. Keep their shared libraries available at runtime. The CLI checks encoder registration before inference. The driver must support the chosen NVENC codec.
@@ -186,7 +220,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It runs the CLI with an empty PATH, then uses external `ffmpeg` and `ffprobe` to verify the files. It generates eleven short clips covering text, keyframes, mixed references, step reuse, full evaluation, UHD, native output, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, host RGB usage, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It runs the CLI with an empty PATH, then uses external `ffmpeg` and `ffprobe` to verify the files. It generates eleven short clips covering text, keyframes, mixed references, step reuse, full evaluation, UHD, native output, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, host RGB usage, codec, pixel format, size, frame count, timing, audio mode and decode integrity. Add `--dlss` to the smoke command to render a twelfth clip and check that neural rendering changes the video while retaining identical AAC packets.
 
 ## Comparing performance and quality
 

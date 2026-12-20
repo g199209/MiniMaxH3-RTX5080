@@ -81,6 +81,8 @@ def test(args, folder):
         vsr = canvas in uhd and "--fast-preview" not in options and "--no-vsr" not in options and mode != "x264"
         if ("vsr_init_ms=" in result.stderr) != vsr:
             raise ValueError(f"Unexpected VSR selection in {name}")
+        if ("dlss_init_ms=" in result.stderr) != ("--dlss" in options):
+            raise ValueError(f"Unexpected DLSS selection in {name}")
         check(output, "--silent" in options, uhd[canvas] if vsr else canvas, codec)
         return output
 
@@ -99,7 +101,18 @@ def test(args, folder):
     render("reuse", motion, "--ref", first, "--step-reuse", "--cq", "23.46", "--encoder", "av1")
     render("full", motion, "--ref", first, "--no-step-reuse", "--encoder", "nvenc", reuse=False)
     render("reference", motion, "--ref", first, "--ref", clip, "--reuse-audio", clip)
-    render("uhd", motion, "--ref", first, size=None)
+    uhd = render("uhd", motion, "--ref", first, size=None)
+    if args.dlss:
+        enhanced = render("dlss", motion, "--dlss", "--ref", first, size=None)
+
+        def stream_hash(path, stream):
+            return subprocess.check_output(["ffmpeg", "-v", "error", "-i", path, "-map", stream,
+                                            "-c", "copy", "-f", "hash", "-hash", "sha256", "-"])
+
+        if stream_hash(uhd, "0:v") == stream_hash(enhanced, "0:v"):
+            raise ValueError("DLSS produced the same video as VSR alone")
+        if stream_hash(uhd, "0:a") != stream_hash(enhanced, "0:a"):
+            raise ValueError("DLSS changed the audio")
     render("native", motion, "--ref", first, "--no-vsr", size=None)
     render("preview", motion, "--fast-preview", "--ref", first, size=None, schedule="turbo", steps=2,
            reuse=False)
@@ -111,6 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", type=Path, default=Path("build/h3"))
     parser.add_argument("--models", type=Path)
+    parser.add_argument("--dlss", action="store_true", help="also test the optional Small31 module")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         test(args, Path(folder))
