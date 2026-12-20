@@ -58,7 +58,7 @@ struct Context {
     cublasLtMatmulDesc_t op;
     cublasLtMatmulPreference_t pref;
     Buffer work{32 * MiB};
-    std::map<std::array<int, 3>, Layout> cache;
+    std::map<std::array<int, 4>, Layout> cache;
     Context() {
         blas(cublasCreate(&bf));
         blas(cublasLtCreate(&lt));
@@ -83,14 +83,29 @@ struct Context {
         blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_A_SCALE_POINTER, &w.scales,
                                             sizeof(void *)));
         blas(cublasLtMatmulDescSetAttribute(op, CUBLASLT_MATMUL_DESC_B_SCALE_POINTER, &sf, sizeof(void *)));
-        auto [it, fresh] = cache.try_emplace({m, w.n, w.k}, m, w.n, w.k);
+        // cuBLASLt sees [features, tokens]. Wide tiles improve SM120 throughput
+        // for the large, aligned video projections without changing chunk size.
+        bool wide = w.prefer_wide_tile && m >= 4096 && m % 128 == 0 && w.n % 256 == 0;
+        auto [it, fresh] = cache.try_emplace({m, w.n, w.k, wide}, m, w.n, w.k);
         auto &l = it->second;
         if (fresh) {
             int found = 0;
-            cublasLtMatmulHeuristicResult_t h;
-            blas(cublasLtMatmulAlgoGetHeuristic(lt, op, l.a, l.b, l.c, l.c, pref, 1, &h, &found));
-            require(found == 1, "no NVFP4 algorithm");
-            l.algo = h.algo;
+            cublasLtMatmulHeuristicResult_t h[16];
+            blas(cublasLtMatmulAlgoGetHeuristic(lt, op, l.a, l.b, l.c, l.c, pref, wide ? 16 : 1, h, &found));
+            require(found > 0, "no NVFP4 algorithm");
+            l.algo = h[0].algo;
+            for (int i = 0; wide && i < found; ++i) {
+                if (h[i].state != CUBLAS_STATUS_SUCCESS || h[i].workspaceSize != 0)
+                    continue;
+                uint32_t tile = 0;
+                size_t bytes = 0;
+                if (cublasLtMatmulAlgoConfigGetAttribute(&h[i].algo, CUBLASLT_ALGO_CONFIG_TILE_ID, &tile,
+                                                         sizeof(tile), &bytes) == CUBLAS_STATUS_SUCCESS &&
+                    tile == CUBLASLT_MATMUL_TILE_256x128) {
+                    l.algo = h[i].algo;
+                    break;
+                }
+            }
         }
         auto project = [&](float alpha, float beta) {
             blas(cublasLtMatmul(lt, op, &alpha, w.weight, l.a, x, l.b, &beta, y, l.c, y, l.c, &l.algo, work.ptr,

@@ -86,6 +86,7 @@ struct Layer {
     Layer(Weights &w, string p, const File *adapter, bool video)
         : q(w, p + "attn.qkv_proj", D, 3 * A, true), o(w, p + "attn.out_proj", A, D, true),
           fc1(w, p + "mlp.fc1", D, 2 * F, true), fc2(w, p + "mlp.fc2", F, D, true) {
+        q.prefer_wide_tile = o.prefer_wide_tile = fc1.prefer_wide_tile = fc2.prefer_wide_tile = video;
         if (adapter) {
             q.adapter = Adapter(w, adapter, p + "attn.qkv_proj", D, 3 * A);
             o.adapter = Adapter(w, adapter, p + "attn.out_proj", A, D);

@@ -133,6 +133,7 @@ struct Adapter {
 };
 struct FP4 {
     Adapter adapter;
+    bool prefer_wide_tile = false;
     int k, n;
     void *weight, *scales;
     float alpha;
