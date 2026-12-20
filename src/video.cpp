@@ -34,6 +34,8 @@ Options parse(int argc, char **argv) {
             o.model = value();
         else if (key == "--prompt")
             o.prompt = value();
+        else if (key == "--dlss")
+            o.dlss = true;
         else if (key == "--no-vsr")
             o.no_vsr = true;
         else if (key == "--fast-preview")
@@ -128,6 +130,12 @@ Options parse(int argc, char **argv) {
         o.attention = AttentionMode::FP4;
     if (o.output.empty())
         o.output = o.fast_preview ? "preview.mp4" : "output.mp4";
+    if (o.dlss) {
+        require(!o.fast_preview, "--dlss conflicts with --fast-preview");
+        require(!o.no_vsr, "--dlss conflicts with --no-vsr");
+        require(o.encoder != "libx264", "--dlss requires NVENC");
+        require(o.use_vsr(), "--dlss requires --size 1344x768 or 768x1344");
+    }
     require(!o.prompt.empty(), "--prompt is required");
     require(o.output.extension() == ".mp4" && !fs::exists(o.output), "expected a new MP4 output path");
     require(o.width >= 256 && o.height >= 256 && o.width % 32 == 0 && o.height % 32 == 0 &&
@@ -233,7 +241,7 @@ int run(int argc, char **argv) {
                "[--schedule base|flex|turbo]\n"
                "  [--silent|--reuse-audio FILE] [--attention auto|fp4|fp8] [--encoder "
                "av1|hevc|h264|nvenc|x264] "
-               "[--cq N] [--no-vsr] [--profile] "
+               "[--cq N] [--no-vsr|--dlss] [--profile] "
                "[-o FILE.mp4]\n"
                "Default: sulphur-3-ref2va, Flex 6 steps with step reuse, FP4 attention, 1344x768 to 3840x2160 "
                "VSR Ultra, "
@@ -243,6 +251,7 @@ int run(int argc, char **argv) {
                "Prefers sulphur-3-ref2va-flex.h3 when installed. Use --lora flex for runtime Flex.\n"
                "Folded checkpoints reject additional LoRAs. Omit --lora when using them by path.\n"
                "VSR Ultra applies to 1344x768 and 768x1344 NVENC exports. --no-vsr preserves the full canvas.\n"
+               "--dlss: apply Small31 FP8 neural rendering at full strength after VSR Ultra (opt-in).\n"
                "--fast-preview: Turbo 2 steps, 448x256, FP4 attention, preview.mp4\n"
                "--no-step-reuse: evaluate every block on every step.\n"
                "--step-reuse: explicitly enable reuse (six-step Flex only, incompatible with preview).\n"
@@ -251,6 +260,8 @@ int run(int argc, char **argv) {
     }
     Timer total, stage;
     auto o = parse(argc, argv);
+    if (o.dlss)
+        check_dlss(o);
     select_checkpoint(o);
     File checkpoint(o.checkpoint);
     resolve(o, checkpoint);
@@ -258,7 +269,7 @@ int run(int argc, char **argv) {
     validate(checkpoint);
     check_encoders(o);
     std::cerr << "output_size=" << o.output_width() << "x" << o.output_height()
-              << " vsr=" << (o.use_vsr() ? "ultra" : "off") << "\n";
+              << " vsr=" << (o.use_vsr() ? "ultra" : "off") << (o.dlss ? " dlss=small31" : "") << "\n";
     auto cp = paths(o);
     // Issue the first Qwen reads while CUDA and the media inputs initialize.
     auto encoder_reads = std::async(std::launch::async, [&] {

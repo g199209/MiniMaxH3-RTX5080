@@ -1,6 +1,8 @@
 #include "video_media.hpp"
+#include "dlss/api.hpp"
 #include "frame_sink.hpp"
 #include "video_color.hpp"
+#include <dlfcn.h>
 #include <nvVideoEffects.h>
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -91,6 +93,21 @@ struct Encoder {
     }
 };
 
+// Keep the module resident for the process lifetime. The extension registers
+// kernels with LibTorch, whose registries outlive individual clips.
+auto dlss_factory() {
+    static auto create = [] {
+        auto path = fs::canonical("/proc/self/exe").parent_path() / "dlss" / "libh3_dlss.so";
+        auto module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!module)
+            throw std::runtime_error(string("--dlss needs the Small31 module (see VIDEO.md): ") + dlerror());
+        auto fn = reinterpret_cast<decltype(&h3_create_dlss)>(dlsym(module, "h3_create_dlss"));
+        require(fn, "incompatible DLSS module");
+        return fn;
+    }();
+    return create;
+}
+
 void check_vfx(NvCV_Status status, const char *op) {
     if (status != NVCV_SUCCESS)
         throw std::runtime_error(string("VSR ") + op + ": " + NvCV_GetErrorStringFromCode(status) +
@@ -104,6 +121,7 @@ struct Ultra {
     NvCVImage src, dst;
     std::unique_ptr<NvVFX_Object, decltype(&NvVFX_DestroyEffect)> effect{nullptr, NvVFX_DestroyEffect};
     cudaStream_t stream;
+    std::unique_ptr<Dlss> dlss;
     Ultra(int w, int h, int ow, int oh, cudaStream_t stream)
         : input(w * h * 4), output(ow * oh * 4), stream(stream) {
         check_vfx(NvCVImage_Init(&src, w, h, w * 4, input.ptr, NVCV_RGBA, NVCV_U8, NVCV_CHUNKY, NVCV_CUDA),
@@ -125,6 +143,8 @@ struct Ultra {
         crop_rgba(rgb, width, height, input.at<uint8_t>(), src.width, src.height, stream);
         gpu(cudaGetLastError());
         check_vfx(NvVFX_Run(effect.get(), 1), "run");
+        if (dlss)
+            dlss->render(input.at<uint8_t>(), output.at<uint8_t>());
         rgba_to_nv12(output.at<uint8_t>(), dst.width, dst.height, f->data[0], f->linesize[0], f->data[1],
                      f->linesize[1], stream);
     }
@@ -186,6 +206,13 @@ struct Video : h3media::FrameSink {
                                           width > height ? height - 12 : height, c->width, c->height, stream);
             if (options.profile)
                 std::cerr << "vsr_init_ms=" << timer.ms() << "\n";
+            if (options.dlss) {
+                Timer setup;
+                vsr->dlss.reset(dlss_factory()(options.dlss_weights().c_str(), vsr->src.width, vsr->src.height,
+                                               c->width, c->height, stream));
+                if (options.profile)
+                    std::cerr << "dlss_init_ms=" << setup.ms() << "\n";
+            }
         }
         require(!vsr || vsr->stream == stream, "VAE stream changed during VSR");
         received += count;
@@ -555,6 +582,13 @@ Guide read_guide(const fs::path &path) {
     }
 }
 vector<float> read_soundtrack(const fs::path &path) { return soundtrack(path); }
+
+void check_dlss(const Options &o) {
+    auto path = o.dlss_weights();
+    require(fs::is_regular_file(path) && fs::file_size(path) == 113887472,
+            "--dlss requires packed Small31 FP8 weights at " + path.string() + " (see tools/pack_dlss.py)");
+    dlss_factory();
+}
 
 void check_encoders(const Options &o) {
     av_log_set_level(AV_LOG_ERROR);

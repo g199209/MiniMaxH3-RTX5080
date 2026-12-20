@@ -10,7 +10,8 @@ struct Options {
     int width = 1344, height = 768, frames = 120, steps = 0;
     uint64_t seed = 0;
     bool fast_preview = false, reuse_audio = false, silent = false, profile = false;
-    bool no_vsr = false;
+    bool no_vsr = false, dlss = false;
+    fs::path dlss_weights() const { return root / "dlss" / "small31.fp8"; }
     string encoder = "av1_nvenc", cq;
     bool use_vsr() const {
         return !no_vsr && !fast_preview && encoder != "libx264" &&
