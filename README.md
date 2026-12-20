@@ -12,7 +12,8 @@ A one-shot Linux CLI for local MiniMax H3 image and video generation on the 16 G
 Tested on Ubuntu 24.04 under WSL2 with a CUDA 13.5-capable host driver, CUDA Toolkit 13.3, cuDNN 9.29 for CUDA 13, and CMake 4.1.2. The build needs a C++23 compiler, nvcc with C++20 support, and the development headers for CUDA and cuDNN. The engine targets SM120. The NVFP4 attention translation unit targets `sm_120a` for architecture-specific Tensor Core instructions.
 
 ```sh
-sudo apt-get install -y git ffmpeg build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev
+sudo apt-get install -y git build-essential ninja-build libpng-dev libjpeg-dev libicu-dev nlohmann-json3-dev \
+    pkg-config libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libswscale-dev
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j 4
 ctest --test-dir build --output-on-failure
@@ -20,7 +21,7 @@ ctest --test-dir build --output-on-failure
 
 CMake downloads the pinned NVIDIA cuDNN frontend headers and verifies the archive. For an offline build set `-DFETCHCONTENT_SOURCE_DIR_FRONTEND=...` to a local cuDNN frontend v1.19.1 checkout. The runtime uses CUDA, cuBLASLt, cuDNN, ICU, libpng and libjpeg. The video build additionally fetches [Tela v0.5.20](https://github.com/sfumato-ai/tela/tree/v0.5.20) at a pinned commit and statically links H3 components. For offline builds pass `-DFETCHCONTENT_SOURCE_DIR_TELA=...` with the Tela repository root. Use `-DH3_VIDEO=OFF` for an image-only build. Benchmarking, comparison and optional checkpoint preparation use Python 3.
 
-Video export requires an external `ffmpeg` on PATH with the [selected encoder](VIDEO.md#video-encoding). The default needs `av1_nvenc` and `aac`. Video references also require `ffprobe`. Image generation and offline model conversion work without either executable.
+Video builds link the FFmpeg libraries in process. Use a CUDA-enabled FFmpeg build with the [selected encoder](VIDEO.md#video-encoding), including `av1_nvenc` and `aac` for default output. CMake finds the development packages through `pkg-config`. The video-enabled executable needs those shared libraries at startup, even for image commands. An image-only build with `-DH3_VIDEO=OFF` has no FFmpeg dependency. The CLI runs without external `ffmpeg` or `ffprobe` executables. The optional Python smoke and benchmark scripts use these tools for independent verification.
 
 ## Image models
 

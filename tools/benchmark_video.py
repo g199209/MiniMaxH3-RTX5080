@@ -7,7 +7,7 @@ import subprocess
 import sys
 import time
 
-STAGES = ("text", "pack", "video_load", "denoise", "decode", "mux")
+STAGES = ("text", "pack", "video_load", "denoise", "encoder_init", "decode", "mux")
 
 
 def run(args, prompt, seed, preset):
@@ -32,6 +32,7 @@ def run(args, prompt, seed, preset):
         raise RuntimeError(f"Unexpected residual reuse count in {log}")
     subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", clip, "-f", "null", "-"], check=True)
     times = dict(re.findall(r"^(\w+)_ms=([0-9.]+)$", text, re.MULTILINE))
+    times.setdefault("encoder_init", "0")  # Previous builds started FFmpeg inside mux_ms.
     attn = sum(float(t) for t in re.findall(r"gpu_attn_ms=([0-9.]+)", text))
     return [clip.name, *(times[stage] for stage in STAGES), f"{attn:.2f}", f"{elapsed:.3f}"]
 

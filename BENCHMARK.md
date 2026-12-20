@@ -4,7 +4,20 @@
 
 ### MP4 export
 
-The current CLI defaults to AV1 NVENC P5 at CQ 24. The five-second fox clip at 1344×768 and seed 2026 produced a 5.59 MB MP4, with 0.675 s in encoding and muxing. The previous encoder sweep measured a mean VMAF of 97.70 at this setting on the same shot. Quality targets vary by scene.
+The CLI defaults to AV1 NVENC P5 at CQ 24. The previous pipe-based export took 0.675 s after decode on the 1344×768 fox clip (seed 2026). The new path converts and submits each chunk while decoding, so comparing only the final `mux_ms` would overstate the gain.
+
+Replaying one DiT result with the same VAE, 120 output frames and stereo audio gave the following times. Each path ran once to warm up and three more times in interleaved order. The timer includes VAE decode, frame selection, conversion, encoder initialization, encoding, MP4 muxing and teardown. Both VMAF measurements used the same source frames converted to YUV420P. The AAC bitstreams matched.
+
+| Output path | Median (s) | Range (s) | VMAF | MP4 bytes |
+|---|---:|---:|---:|---:|
+| Host RGB → pipe → FFmpeg | 6.230 | 6.218–6.304 | 97.705 | 5,590,489 |
+| CUDA RGB → NV12 → NVENC | 5.920 | 5.855–5.963 | 97.684 | 5,591,884 |
+
+The median saving was 310 ms (5.0% of decode and export). In independent CLI runs including the entire model, the measured times were 47.18 s and 47.21 s respectively. A 448×256 silent Nsight Systems trace showed eight VAE RGB downloads in the previous build (124 source frames, 42,663,936 bytes). The device path ran 120 conversion kernels with no device-to-host transfers from the first finalized frame onward.
+
+In the full 1344×768 trace, 120 CUDA conversion kernels ran. The only CUDA device-to-host copy after the first finalized chunk was 1,324,800 bytes, matching the audio VAE output (207 ticks × 800 samples × 2 channels × 4 bytes). No raw video frames were downloaded. The CPU still receives the encoded bitstream for muxing.
+
+#### Encoder comparison before in-process export
 
 The sweep compared encoders against the original 120 RGB frames converted to YUV420P, with identical AAC audio. At a mean VMAF target of 98, HEVC CQ 18 scored 98.17 at 7.87 MB and AV1 CQ 23.46 scored 98.16 at 6.03 MB. Median export times over 12 alternating runs after warmup were 495 ms and 565 ms respectively. Both used P5 and the [VBR settings](VIDEO.md#video-encoding) in the CLI.
 

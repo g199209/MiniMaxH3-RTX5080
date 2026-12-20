@@ -21,7 +21,13 @@ build/h3 video --ref fox.png --seed 2026 --prompt "The fox in <Picture 1> turns 
 
 ### Video encoding
 
-Every video mode uses external `ffmpeg` on PATH to encode RGB frames, encode stereo audio at 192 kbps unless `--silent` is set, and mux the MP4. Audio and video references use `ffmpeg` for decoding. Video references also use `ffprobe` to inspect streams. The CLI checks the selected encoders in `ffmpeg -hide_banner -encoders` before inference. The NVIDIA driver must also support the chosen NVENC codec.
+Media I/O runs in process. The build requires `libavcodec` and `libavformat` 60+, `libavutil` 58+, `libavfilter` 9+ and `libswscale` 7+. Keep their shared libraries available at runtime. The CLI checks encoder registration before inference. The driver must support the chosen NVENC codec.
+
+For NVENC, the VAE emits finalized RGB chunks on its CUDA stream. A CUDA kernel selects the requested frames and writes limited-range BT.601 NV12 into device-backed FFmpeg frames. The NVENC backend of `libavcodec` shares the inference CUDA context. Only compressed video packets reach the CPU for MP4 muxing. Stereo AAC encoding runs on the CPU at 192 kbps unless `--silent` is set. The CPU x264 option uses host RGB and software conversion.
+
+Video references use NVDEC when available and fall back to software decoding. Reference conditioning still uses host RGB for Qwen and VAE input. Neither reference decoding nor export launches a subprocess.
+
+The log reports `host_rgb_bytes=0` for NVENC. Compare the sum of `encoder_init_ms`, `decode_ms` and `mux_ms` across builds. Most encoding now occurs inside `decode_ms`, and `mux_ms` includes draining the encoder, AAC and MP4 finalization.
 
 | Option | FFmpeg encoder | Preset | Default quality |
 |---|---|---|---|
@@ -166,7 +172,7 @@ python3 -m unittest discover -s tests
 python3 tests/video_smoke.py --binary build/h3
 ```
 
-The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
+The last command requires the default Sulphur-3 Ref2VA checkpoint, both adapters and all four video encoders listed above. It runs the CLI with an empty PATH, then uses external `ffmpeg` and `ffprobe` to verify the files. It generates nine short clips covering text, keyframes, mixed references, step reuse, full evaluation, preview and explicit overrides. It checks the model, adapter, schedule, step and reuse counts, host RGB usage, codec, pixel format, size, frame count, timing, audio mode and decode integrity.
 
 ## Comparing performance and quality
 
